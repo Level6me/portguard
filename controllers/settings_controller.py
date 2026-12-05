@@ -274,7 +274,7 @@ def handle_settings_post(req, parsed, req_data):
         if not isinstance(old_pp, dict):
             old_pp = {}
         pp_dict = dict(old_pp)
-        for key in ("base_url", "push_key", "channel", "source", "allow_private_endpoint",
+        for key in ("base_url", "push_key", "channel", "subchannel", "source", "allow_private_endpoint",
                     "live_card_enabled", "live_card_interval_seconds", "report_hour",
                     "wave_threshold", "wave_window_seconds", "notify_ban", "notify_unban",
                     "notify_new_port", "notify_c2", "notify_ops", "notify_cluster",
@@ -461,16 +461,17 @@ def handle_auth_logout(req, parsed, req_data):
     req.wfile.write(json.dumps({"success": True, "msg": "已安全退出管理登录"}).encode('utf-8'))
 
 
-def handle_poster_test(req, parsed, req_data):
-    """Poster 推送通道测试：允许用表单当前值试发，但绝不保存密钥。"""
+def _poster_cfg_from_form(req_data):
+    """把控制台表单值叠加到已保存配置上，掩码 Push Key 自动保留原值。"""
     cfg = load_config()
     current = cfg.get("poster_push") if isinstance(cfg.get("poster_push"), dict) else {}
     merged = dict(current)
-    for key in ("base_url", "push_key", "channel", "source", "allow_private_endpoint"):
-        if key not in req_data:
+    incoming = req_data.get("poster_push") if isinstance(req_data.get("poster_push"), dict) else req_data
+    for key in ("enabled", "base_url", "push_key", "channel", "subchannel", "source", "allow_private_endpoint"):
+        if key not in incoming:
             continue
-        val = req_data.get(key)
-        if key == "allow_private_endpoint":
+        val = incoming.get(key)
+        if key in ("allow_private_endpoint", "enabled"):
             merged[key] = bool(val)
         elif key == "push_key":
             text = str(val or "").strip()
@@ -478,11 +479,32 @@ def handle_poster_test(req, parsed, req_data):
                 merged[key] = text
         else:
             merged[key] = str(val or "").strip()
+    return {"poster_push": merged}
+
+
+def handle_poster_test(req, parsed, req_data):
+    """Poster 推送通道测试：允许用表单当前值试发，但绝不保存密钥。"""
     try:
         from core.poster_notify import test_connection
-        req._send_json(test_connection({"poster_push": merged}))
+        req._send_json(test_connection(_poster_cfg_from_form(req_data)))
     except Exception as exc:
         req._send_json({"success": False, "msg": "Poster 测试异常: %s" % str(exc)[:200]})
+    return
+
+
+def handle_poster_task_test(req, parsed, req_data):
+    """按指定推送任务立即试发一条消息，不写入配置、不泄漏密钥。"""
+    try:
+        from core.poster_notify import normalize_tasks, send_test_task
+        cfg = _poster_cfg_from_form(req_data)
+        task = req_data.get("task") if isinstance(req_data.get("task"), dict) else {}
+        normalized = normalize_tasks([task])
+        if not normalized:
+            req._send_json({"success": False, "msg": "推送任务缺少有效的推送策略"})
+            return
+        req._send_json(send_test_task(cfg, normalized[0]))
+    except Exception as exc:
+        req._send_json({"success": False, "msg": "立即推送异常: %s" % str(exc)[:200]})
     return
 
 

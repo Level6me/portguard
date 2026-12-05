@@ -51,6 +51,8 @@ class WebRoutesTest(unittest.TestCase):
         self.assertIn("/api/unban", POST_ROUTES)
         self.assertIn("/api/ban", POST_ROUTES)
         self.assertIn("/api/settings", POST_ROUTES)
+        self.assertIn("/api/settings/poster/test", POST_ROUTES)
+        self.assertIn("/api/settings/poster/push-now", POST_ROUTES)
         self.assertIn("/api/defense/toggle_pause", POST_ROUTES)
 
         self.assertIn("/api/hidden-ips", DELETE_ROUTES)

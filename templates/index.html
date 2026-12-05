@@ -1969,12 +1969,13 @@
                                         <th>任务名称</th>
                                         <th>推送类型</th>
                                         <th>推送策略</th>
+                                        <th>目标频道</th>
                                         <th>状态</th>
                                         <th>操作</th>
                                     </tr>
                                 </thead>
                                 <tbody id="poster-tasks-tbody">
-                                    <tr><td colspan="5" style="text-align: center; color: var(--text-sec); padding: 24px;">正在加载推送任务...</td></tr>
+                                    <tr><td colspan="6" style="text-align: center; color: var(--text-sec); padding: 24px;">正在加载推送任务...</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -2110,6 +2111,10 @@
             <label class="form-label">📁 默认频道</label>
             <input type="text" class="form-control" id="poster-server-channel-input" value="portguard">
         </div>
+        <div class="form-group">
+            <label class="form-label">🌿 默认子频道（可选）</label>
+            <input type="text" class="form-control" id="poster-server-subchannel-input" placeholder="例如：alerts，最终频道为 portguard.alerts">
+        </div>
         <div class="form-group" style="padding: 8px 10px; background: var(--card-sec); border-radius: 8px;">
             <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer;">
                 <input type="checkbox" id="poster-server-private-toggle" style="accent-color: var(--warning);">
@@ -2132,6 +2137,16 @@
         <div class="form-group">
             <label class="form-label">任务名称</label>
             <input type="text" class="form-control" id="poster-task-name-input" placeholder="例如：高危封禁实时告警">
+        </div>
+        <div class="form-group" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
+            <div>
+                <label class="form-label">📁 频道（留空继承默认）</label>
+                <input type="text" class="form-control" id="poster-task-channel-input" placeholder="例如：portguard">
+            </div>
+            <div>
+                <label class="form-label">🌿 子频道（留空继承默认）</label>
+                <input type="text" class="form-control" id="poster-task-subchannel-input" placeholder="例如：fatal、daily">
+            </div>
         </div>
         <div class="form-group">
             <label class="form-label">推送类型</label>
@@ -6872,6 +6887,7 @@
             base_url: val('poster-server-url-input'),
             push_key: val('poster-server-key-input'),
             channel: val('poster-server-channel-input') || 'portguard',
+            subchannel: val('poster-server-subchannel-input'),
             allow_private_endpoint: chk('poster-server-private-toggle'),
             report_hour: posterLegacy.report_hour,
             live_card_interval_seconds: posterLegacy.live_card_interval_seconds,
@@ -6889,6 +6905,7 @@
         setVal('poster-server-url-input', pp.base_url);
         setVal('poster-server-key-input', pp.push_key);
         setVal('poster-server-channel-input', pp.channel || 'portguard');
+        setVal('poster-server-subchannel-input', pp.subchannel);
         setChk('poster-server-private-toggle', pp.allow_private_endpoint);
         posterLegacy.report_hour = posterNum(pp.report_hour, 9, 0, 23);
         posterLegacy.live_card_interval_seconds = posterNum(pp.live_card_interval_seconds, 60, 30, 86400);
@@ -6913,6 +6930,7 @@
             events: (Array.isArray(t.events) ? t.events : []).filter(e => POSTER_STRATEGY_LABELS[e]),
             enabled: t.enabled !== false,
             channel: String(t.channel || ''),
+            subchannel: String(t.subchannel || t.sub_channel || ''),
             hour: posterNum(t.hour, posterLegacy.report_hour, 0, 23),
             interval: posterNum(t.interval, posterLegacy.live_card_interval_seconds, 30, 86400),
             threshold: posterNum(t.threshold, posterLegacy.wave_threshold, 2, 1000),
@@ -6939,23 +6957,30 @@
         if (count) count.textContent = posterTasks.length;
         if (!tbody) return;
         if (!posterTasks.length) {
-            tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-sec);padding:24px;">暂无推送任务，点击「➕ 添加任务」创建第一条策略</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:24px;">暂无推送任务，点击「➕ 添加任务」创建第一条策略</td></tr>';
             return;
         }
+        const defChannel = (document.getElementById('poster-server-channel-input')?.value.trim() || 'portguard');
+        const defSub = (document.getElementById('poster-server-subchannel-input')?.value.trim() || '');
         tbody.innerHTML = posterTasks.map(t => {
             const typeLabel = t.type === 'scheduled' ? '🕒 定时推送' : '⚡ 实时推送';
             const typeTag = t.type === 'scheduled'
                 ? '<span class="tag" style="background:rgba(90,200,250,.15);color:var(--accent);">' + typeLabel + '</span>'
                 : '<span class="tag" style="background:rgba(255,69,58,.15);color:#ff453a;">' + typeLabel + '</span>';
             const strategies = (t.events || []).map(e => escHtml(POSTER_STRATEGY_LABELS[e] || e)).join('、') || '-';
+            const channel = t.channel || defChannel;
+            const subchannel = t.subchannel || defSub;
+            const target = channel + (subchannel ? '.' + subchannel : '');
             const status = t.enabled ? '<span class="tag success">启用</span>' : '<span class="tag">停用</span>';
             const id = String(t.id || '').replace(/[^A-Za-z0-9_-]/g, '');
             return '<tr>' +
                 '<td style="font-weight:600;">' + escHtml(t.name) + '</td>' +
                 '<td>' + typeTag + '</td>' +
                 '<td style="font-size:11px;color:var(--text-sec);">' + strategies + '</td>' +
+                '<td style="font-size:11px;color:var(--accent);">📁 ' + escHtml(target) + '</td>' +
                 '<td>' + status + '</td>' +
                 '<td style="white-space:nowrap;">' +
+                    '<button class="pill-btn accent" style="padding:3px 8px;font-size:11px;" onclick="pushPosterTaskNow(\'' + id + '\', this)">🚀 立即推送</button> ' +
                     '<button class="pill-btn" style="padding:3px 8px;font-size:11px;" onclick="openPosterTaskModal(\'' + id + '\')">✏️ 编辑</button> ' +
                     '<button class="pill-btn" style="padding:3px 8px;font-size:11px;" onclick="togglePosterTask(\'' + id + '\')">' + (t.enabled ? '⏸️ 停用' : '▶️ 启用') + '</button> ' +
                     '<button class="pill-btn danger" style="padding:3px 8px;font-size:11px;" onclick="deletePosterTask(\'' + id + '\')">🗑️</button>' +
@@ -6977,6 +7002,8 @@
         const setChk = (id2, v) => { const el = document.getElementById(id2); if (el) el.checked = !!v; };
         setVal('poster-task-id-input', task ? task.id : '');
         setVal('poster-task-name-input', task ? task.name : '');
+        setVal('poster-task-channel-input', task ? task.channel : '');
+        setVal('poster-task-subchannel-input', task ? task.subchannel : '');
         setVal('poster-task-type-select', task ? task.type : 'realtime');
         setVal('poster-task-hour-input', task ? task.hour : posterLegacy.report_hour);
         setVal('poster-task-interval-input', task ? task.interval : posterLegacy.live_card_interval_seconds);
@@ -7004,7 +7031,8 @@
             type: type,
             events: events,
             enabled: chk('poster-task-enabled-toggle'),
-            channel: '',
+            channel: val('poster-task-channel-input'),
+            subchannel: val('poster-task-subchannel-input'),
             hour: posterNum(val('poster-task-hour-input'), 9, 0, 23),
             interval: posterNum(val('poster-task-interval-input'), 60, 30, 86400),
             threshold: posterNum(val('poster-task-threshold-input'), 8, 2, 1000),
@@ -7030,6 +7058,26 @@
         posterTasks = posterTasks.filter(t => t.id !== id);
         renderPosterTasksTable();
         persistPosterTasks();
+    }
+
+    async function pushPosterTaskNow(id, btn) {
+        const task = posterTasks.find(t => t.id === id);
+        if (!task) { showToast('推送任务不存在', '⚠️'); return; }
+        const oldText = btn ? btn.innerHTML : '';
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ 推送中'; }
+        try {
+            const res = await fetch('/api/settings/poster/push-now', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ poster_push: readPosterForm(), task: task })
+            });
+            const data = await res.json();
+            showToast(data.success ? (data.msg || '已立即推送到 Poster') : ('立即推送失败: ' + (data.msg || '未知错误')), data.success ? '🚀' : '⚠️');
+        } catch (e) {
+            showToast('立即推送异常: ' + e, '⚠️');
+        } finally {
+            if (btn) { btn.disabled = false; btn.innerHTML = oldText; }
+        }
     }
 
     async function persistPosterTasks() {

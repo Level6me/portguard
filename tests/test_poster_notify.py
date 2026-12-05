@@ -69,6 +69,13 @@ class PosterPayloadTests(unittest.TestCase):
         self.assertEqual(types, ["metrics", "timeline", "markdown"])
         self.assertNotIn("push_key", str(payload))
 
+    def test_build_payload_includes_subchannel(self):
+        payload = pn.build_payload(
+            "ops", "子频道测试", pc={"channel": "portguard", "subchannel": "alerts"}
+        )
+        self.assertEqual(payload["channel"], "portguard")
+        self.assertEqual(payload["subchannel"], "alerts")
+
     def test_notify_disabled(self):
         with patch.object(pn, "get_poster_config", return_value={"enabled": False, "notify_ban": True}):
             self.assertFalse(pn.notify("ban", "title"))
@@ -259,6 +266,20 @@ class PosterTaskTests(unittest.TestCase):
         self.assertEqual(tasks[0]["events"], ["ban"])
         self.assertEqual(tasks[1]["events"], ["report"])
 
+    def test_normalize_tasks_sanitizes_channel_and_subchannel(self):
+        tasks = pn.normalize_tasks([{
+            "id": "c1", "name": "子频道", "type": "realtime", "events": ["ban"],
+            "channel": "Ops Team", "subchannel": "Fatal/Errors",
+        }])
+        self.assertEqual(tasks[0]["channel"], "ops-team")
+        self.assertEqual(tasks[0]["subchannel"], "fatal-errors")
+
+    def test_task_pc_overrides_default_subchannel(self):
+        pc = {"channel": "portguard", "subchannel": "default"}
+        merged = pn._task_pc(pc, {"channel": "ops", "subchannel": "fatal"})
+        self.assertEqual(merged["channel"], "ops")
+        self.assertEqual(merged["subchannel"], "fatal")
+
     def test_legacy_switches_migrate_to_tasks(self):
         tasks = pn.normalize_tasks(None, {"notify_ban": True, "notify_report": True,
                                           "wave_threshold": 4, "report_hour": 7})
@@ -280,6 +301,22 @@ class PosterTaskTests(unittest.TestCase):
              patch.object(pn, "_dispatch_async", side_effect=_capture):
             self.assertTrue(pn.send_daily_report(pc, task))
         self.assertEqual(captured["payload"]["channel"], "reports")
+
+    def test_send_test_task_targets_task_subchannel(self):
+        task = {"id": "t1", "name": "高危封禁", "type": "realtime", "events": ["ban"],
+                "enabled": True, "channel": "ops", "subchannel": "fatal"}
+        pc = self._pc([task])
+        fake = FakeClient()
+        with patch.object(pn, "get_poster_config", return_value=pc), \
+             patch.object(pn, "validate_endpoint", return_value=(True, "")), \
+             patch.object(pn, "_build_client", return_value=fake):
+            result = pn.send_test_task({"poster_push": pc}, task)
+        self.assertTrue(result["success"])
+        payload = fake.pushed[0]
+        self.assertEqual(payload["channel"], "ops")
+        self.assertEqual(payload["subchannel"], "fatal")
+        self.assertIn("ops.fatal", result["msg"])
+        self.assertNotIn("pst_key", str(payload))
 
 
 if __name__ == "__main__":

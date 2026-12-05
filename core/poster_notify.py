@@ -20,6 +20,14 @@ from core.poster_client import PosterClient
 
 OVERVIEW_CARD_KEY = "portguard-security-overview"
 
+def _safe_slug(value, limit=48, allow_slash=False):
+    """把用户输入规整为 Poster 频道/子频道 slug，避免注入换行或路径片段。"""
+    text = re.sub(r"[\r\n\t]+", " ", str(value or ""))
+    pattern = r"[^A-Za-z0-9_./-]+" if allow_slash else r"[^A-Za-z0-9_.-]+"
+    text = re.sub(pattern, "-", text).strip("-").lower()
+    return text[:limit].strip("-")
+
+
 # 后台并发上限，防止推送风暴拖垮防御进程
 _MAX_CONCURRENT = 8
 _SEMA = threading.BoundedSemaphore(_MAX_CONCURRENT)
@@ -102,7 +110,8 @@ def normalize_tasks(raw, legacy=None):
                 "type": ttype,
                 "events": events,
                 "enabled": bool(item.get("enabled", True)),
-                "channel": str(item.get("channel") or "")[:80],
+                "channel": _safe_slug(item.get("channel"), 48, allow_slash=True),
+                "subchannel": _safe_slug(item.get("subchannel") or item.get("sub_channel"), 32),
                 "hour": _clamp_int(item.get("hour", 9), 9, 0, 23),
                 "interval": _clamp_int(item.get("interval", 60), 60, 30, 86400),
                 "threshold": _clamp_int(item.get("threshold", 8), 8, 2, 1000),
@@ -121,7 +130,7 @@ def normalize_tasks(raw, legacy=None):
     if realtime:
         tasks.append({
             "id": "legacy_realtime", "name": "实时安全事件（兼容旧配置）",
-            "type": "realtime", "events": realtime, "enabled": True, "channel": "",
+            "type": "realtime", "events": realtime, "enabled": True, "channel": "", "subchannel": "",
             "hour": 9, "interval": 60,
             "threshold": _clamp_int(legacy.get("wave_threshold"), 8, 2, 1000),
             "window": _clamp_int(legacy.get("wave_window_seconds"), 60, 5, 86400),
@@ -129,7 +138,7 @@ def normalize_tasks(raw, legacy=None):
     if scheduled:
         tasks.append({
             "id": "legacy_scheduled", "name": "周期汇总（兼容旧配置）",
-            "type": "scheduled", "events": scheduled, "enabled": True, "channel": "",
+            "type": "scheduled", "events": scheduled, "enabled": True, "channel": "", "subchannel": "",
             "hour": _clamp_int(legacy.get("report_hour"), 9, 0, 23),
             "interval": _clamp_int(legacy.get("live_card_interval_seconds"), 60, 30, 86400),
             "threshold": 8, "window": 60,
@@ -138,12 +147,21 @@ def normalize_tasks(raw, legacy=None):
 
 
 def _task_pc(pc, task):
-    """任务可覆盖默认频道，其余服务器配置共用全局设置。"""
+    """任务可覆盖默认频道/子频道，其余服务器配置共用全局设置。"""
     merged = dict(pc)
-    channel = str((task or {}).get("channel") or "").strip()
+    channel = _safe_slug((task or {}).get("channel"), 48, allow_slash=True)
     if channel:
         merged["channel"] = channel
+    subchannel = _safe_slug((task or {}).get("subchannel") or (task or {}).get("sub_channel"), 32)
+    if subchannel:
+        merged["subchannel"] = subchannel
     return merged
+
+
+def _target_channel(pc):
+    channel = _safe_slug(pc.get("channel"), 48, allow_slash=True) or "portguard"
+    subchannel = _safe_slug(pc.get("subchannel"), 32)
+    return channel + ("." + subchannel if subchannel else "")
 
 
 def _task_card_key(task):
@@ -164,6 +182,7 @@ def get_poster_config(cfg=None):
         "base_url": "",
         "push_key": "",
         "channel": "portguard",
+        "subchannel": "",
         "source": "portguard",
         "allow_private_endpoint": False,
         "notify_ban": True,
@@ -332,6 +351,9 @@ def build_payload(event, title, body="", *, level=None, tone=None, metrics=None,
         "body": str(body or "")[:200000],
         "meta": {"schema_version": 1, "source": "portguard", "event": event},
     }
+    subchannel = _safe_slug(pc.get("subchannel"), 32)
+    if subchannel:
+        payload["subchannel"] = subchannel
     if summary:
         payload["summary"] = str(summary)[:280]
     if card_key:
@@ -449,6 +471,32 @@ def test_connection(cfg=None):
     )
     ok, msg = _send_sync(payload, pc)
     return {"success": ok, "msg": msg if ok else "测试失败: " + msg}
+
+
+def send_test_task(cfg=None, task=None):
+    """控制台「立即推送」：按任务的目标频道/子频道同步试发一条消息。"""
+    pc = get_poster_config(cfg)
+    task = task if isinstance(task, dict) else {}
+    pc = _task_pc(pc, task)
+    if not pc.get("enabled"):
+        return {"success": False, "msg": "请先启用 Poster 推送"}
+    events = [str(e) for e in (task.get("events") or []) if str(e) in TASK_STRATEGIES]
+    labels = [_STRATEGY_LABELS.get(e, e) for e in events] or ["连通性测试"]
+    name = str(task.get("name") or "推送任务")[:80]
+    target = _target_channel(pc)
+    payload = build_payload(
+        "ops", "🚀 立即推送：%s" % name,
+        "这是一条由控制台「立即推送」触发的测试消息。\n目标频道：%s\n覆盖策略：%s\n时间：%s" % (
+            target, "、".join(labels), time.strftime("%Y-%m-%d %H:%M:%S")),
+        level="active", pc=pc,
+        metrics={
+            "target": {"label": "目标频道", "value": target},
+            "strategy": {"label": "推送策略", "value": "、".join(labels)},
+        },
+        timeline=[{"title": "触发时间", "text": time.strftime("%Y-%m-%d %H:%M:%S")}],
+    )
+    ok, msg = _send_sync(payload, pc)
+    return {"success": ok, "msg": ("已推送至 Poster 频道 %s" % target) if ok else ("立即推送失败: " + msg)}
 
 
 # ---------------------------------------------------------------------------

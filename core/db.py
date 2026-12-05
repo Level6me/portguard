@@ -95,6 +95,7 @@ DEFAULT_CONFIG = {
         "base_url": "",
         "push_key": "",
         "channel": "portguard",
+        "subchannel": "",
         "source": "portguard",
         "allow_private_endpoint": False,
         "notify_ban": True,
