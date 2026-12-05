@@ -687,7 +687,7 @@
         .dock-btn {
             border: none;
             background: none;
-            min-width: 50px;
+            min-width: 46px;
             height: 48px;
             border-radius: 14px;
             display: flex;
@@ -1603,167 +1603,6 @@
                     </div>
                 </div>
 
-                <!-- 0.9 飞书机器人实时通知与业务端口智能纳管 (Feishu Bot & WebSocket Long Connection) -->
-                <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 12px; padding: 16px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
-                        <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 220px;">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <span style="font-weight: 700; font-size: 14px; color: var(--text);">📢 飞书机器人告警通知与业务端口智能纳管</span>
-                                <span class="tag" id="feishu-bot-status-badge" style="background: rgba(142, 142, 147, 0.15); color: var(--text-sec); font-weight: 700;">未启用</span>
-                            </div>
-                            <span style="font-size: 11px; color: var(--text-sec); line-height: 1.5;">
-                                使用飞书企业自建应用 AppID 与 AppSecret，通过 <b>WebSocket 双向长连接</b>传输信息（无需公网IP或回调域名）。当内核检测到新增监听端口时，自动纳管放行并向飞书推送富文本交互卡片。
-                            </span>
-                        </div>
-                        <div style="display: flex; align-items: center; gap: 10px;">
-                            <label style="font-size: 12px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                                <input type="checkbox" id="feishu-bot-enabled-toggle" onchange="toggleFeishuBotUI()" style="transform: scale(1.2); cursor: pointer;">
-                                <span>启用飞书机器人</span>
-                            </label>
-                        </div>
-                    </div>
-
-                    <!-- 机器人核心凭据与长连接配置 -->
-                    <div style="background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px; margin-bottom: 14px;">
-                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 12px;">
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🆔 飞书应用 App ID</label>
-                                <input type="text" id="feishu-bot-appid-input" class="input-field" placeholder="cli_xxxxxxxxxxxxxxxx" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
-                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">
-                                    💡 飞书开放平台 ➔ 创建自建应用 ➔ 凭证与基础信息 ➔ App ID。
-                                </div>
-                            </div>
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🔑 飞书应用 App Secret (应用密钥)</label>
-                                <input type="password" id="feishu-bot-appsecret-input" class="input-field" placeholder="输入 App Secret（保持 ****** 表示不修改）" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
-                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">
-                                    💡 飞书开放平台 ➔ 凭证与基础信息 ➔ App Secret。
-                                </div>
-                            </div>
-                        </div>
-
-                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 12px;">
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">💬 告警接收群/会话 ID (Receive ID · 选填)</label>
-                                <input type="text" id="feishu-bot-receiveid-input" class="input-field" placeholder="群ID (oc_xxx) 或用户 OpenID (ou_xxx) · 留空可自动绑定" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
-                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">
-                                    💡 <b>自动绑定特性</b>：留空此项时，启动后只需在飞书群/私聊中向机器人发送任意消息（如 <code>/status</code>），系统将自动绑定并开通告警推送！
-                                </div>
-                            </div>
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🔗 群自定义 Webhook 地址 (选填备用)</label>
-                                <input type="text" id="feishu-bot-webhook-input" class="input-field" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
-                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">
-                                    💡 若同时配置了群自定义 Webhook，系统将作为双路冗余通道自动备用。
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- 联动选项 -->
-                        <div style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; padding: 10px 12px; background: var(--card-sec); border-radius: 8px; border: 1px solid var(--border-subtle);">
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;">
-                                <input type="checkbox" id="feishu-bot-usews-toggle" checked style="width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer;">
-                                <span><b>启用 WebSocket 长连接模式</b>（持久保持同飞书网关的长连接，无需公网开放端口，支持实时双向指令交互）</span>
-                            </label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;">
-                                <input type="checkbox" id="feishu-auto-manage-listen-ports-toggle" checked style="width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer;">
-                                <span><b>内核新增监听端口时自动纳管放行</b>（检测到新增监听端口时，自动添加至业务端口列表，防止业务受阻或被蜜罐诱捕）</span>
-                            </label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;">
-                                <input type="checkbox" id="feishu-notify-listen-port-toggle" checked style="width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer;">
-                                <span><b>内核新增监听端口时发送飞书卡片提醒</b>（详细报告端口、识别服务、进程名、PID 与纳管放行动作）</span>
-                            </label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;">
-                                <input type="checkbox" id="feishu-notify-ban-toggle" style="width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer;">
-                                <span><b>高危攻击实时封禁告警通知</b>（拦截恶意端口扫描或高危渗透攻击时，向飞书推送封禁 IP 与威胁详情）</span>
-                            </label>
-                        </div>
-
-                        <div style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap;">
-                            <button type="button" class="pill-btn" onclick="testFeishuNotification()" id="btn-test-feishu" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer; border-color: var(--accent); color: var(--accent);">
-                                🧪 校验长连接并测试发送
-                            </button>
-                            <button type="button" class="pill-btn primary" onclick="saveFeishuSettingsOnly()" id="btn-save-feishu" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer;">
-                                💾 保存飞书机器人配置
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 0.10 Poster 富文本推送中心 (poster.push.v1) -->
-                <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 12px; padding: 16px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
-                        <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 220px;">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <span style="font-weight: 700; font-size: 14px; color: var(--text);">📮 Poster 富文本推送</span>
-                                <span class="tag" id="poster-status-badge" style="background: rgba(142, 142, 147, 0.15); color: var(--text-sec); font-weight: 700;">未启用</span>
-                            </div>
-                            <span style="font-size: 11px; color: var(--text-sec); line-height: 1.5;">
-                                将封禁告警、攻击潮、运维/集群事件、安全日报与实时概览卡推送到你自托管的 Poster 服务。使用标准 <code>poster.push.v1</code> 协议，仅依赖 Python 标准库。
-                            </span>
-                        </div>
-                        <label style="font-size: 12px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                            <input type="checkbox" id="poster-enabled-toggle" onchange="togglePosterUI()" style="transform: scale(1.2); cursor: pointer;">
-                            <span>启用 Poster 推送</span>
-                        </label>
-                    </div>
-
-                    <div style="background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px; margin-bottom: 14px;">
-                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 12px;">
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🌐 Poster 服务地址</label>
-                                <input type="text" id="poster-base-url-input" class="input-field" placeholder="https://poster.example.com 或 http://127.0.0.1:8095" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
-                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">💡 公网域名默认放行；本机/内网地址需勾选下方「允许私网地址」。</div>
-                            </div>
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🔑 Push Key</label>
-                                <input type="password" id="poster-push-key-input" class="input-field" placeholder="pst_xxxxxxxx...（保持 ****** 表示不修改）" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
-                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">💡 来自 Poster App「添加服务器」生成的独立推送密钥，仅在 config.json 中以 0600 保存。</div>
-                            </div>
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">📁 默认频道</label>
-                                <input type="text" id="poster-channel-input" class="input-field" placeholder="portguard" value="portguard" style="width: 100%; font-size: 12px; padding: 8px 10px;">
-                            </div>
-                        </div>
-
-                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px;">
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">实时卡刷新（秒）</label>
-                                <input type="number" id="poster-card-interval-input" class="input-field" min="30" max="86400" value="60" style="width: 100%; padding: 8px 10px;">
-                            </div>
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">日报发送小时 (0-23)</label>
-                                <input type="number" id="poster-report-hour-input" class="input-field" min="0" max="23" value="9" style="width: 100%; padding: 8px 10px;">
-                            </div>
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">攻击潮阈值（次）</label>
-                                <input type="number" id="poster-wave-threshold-input" class="input-field" min="2" max="1000" value="8" style="width: 100%; padding: 8px 10px;">
-                            </div>
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">攻击潮窗口（秒）</label>
-                                <input type="number" id="poster-wave-window-input" class="input-field" min="5" max="86400" value="60" style="width: 100%; padding: 8px 10px;">
-                            </div>
-                        </div>
-
-                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; margin-bottom: 12px; padding: 10px 12px; background: var(--card-sec); border-radius: 8px; border: 1px solid var(--border-subtle);">
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-ban-toggle" checked style="accent-color: var(--accent);"><span>封禁告警 + 攻击潮聚合</span></label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-unban-toggle" style="accent-color: var(--accent);"><span>人工解封</span></label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-port-toggle" checked style="accent-color: var(--accent);"><span>新增监听端口</span></label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-c2-toggle" checked style="accent-color: var(--accent);"><span>C2 失陷告警</span></label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-ops-toggle" checked style="accent-color: var(--accent);"><span>运维与系统事件</span></label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-cluster-toggle" checked style="accent-color: var(--accent);"><span>集群与策略变更</span></label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-report-toggle" checked style="accent-color: var(--accent);"><span>每日安全日报</span></label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-live-card-toggle" style="accent-color: var(--accent);"><span>安全概览实时卡（静默刷新）</span></label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-allow-private-toggle" style="accent-color: var(--warning);"><span>⚠️ 允许私网/环回 Poster 地址（仅可信内网）</span></label>
-                        </div>
-
-                        <div style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap;">
-                            <button type="button" class="pill-btn" onclick="testPosterNotification()" id="btn-test-poster" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer; border-color: var(--accent); color: var(--accent);">🧪 测试发送</button>
-                            <button type="button" class="pill-btn primary" onclick="savePosterSettingsOnly()" id="btn-save-poster" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer;">💾 保存 Poster 配置</button>
-                        </div>
-                    </div>
-                </div>
-
                 <!-- 1. 扫描与探测防御开关 -->
                 <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 10px; padding: 14px;">
                     <div style="font-weight: 700; font-size: 13px; color: var(--text); margin-bottom: 6px;">🔍 端口扫描行为检测设置</div>
@@ -1959,6 +1798,204 @@
 
 
 
+    <!-- Page: 通知推送 (飞书机器人 + Poster 富文本推送) -->
+    <div id="tab-push" style="display: none;">
+        <div class="sticky-toolbar">
+            <div class="card-title" style="font-size: 15px;">📡 通知推送中心</div>
+            <div class="val-sub">集中管理飞书机器人与 Poster 富文本推送通道，按策略类型区分实时与定时推送</div>
+        </div>
+        <div class="card">
+                <!-- 0.9 飞书机器人实时通知与业务端口智能纳管 (Feishu Bot & WebSocket Long Connection) -->
+                <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 12px; padding: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
+                        <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 220px;">
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span style="font-weight: 700; font-size: 14px; color: var(--text);">📢 飞书机器人告警通知与业务端口智能纳管</span>
+                                <span class="tag" id="feishu-bot-status-badge" style="background: rgba(142, 142, 147, 0.15); color: var(--text-sec); font-weight: 700;">未启用</span>
+                            </div>
+                            <span style="font-size: 11px; color: var(--text-sec); line-height: 1.5;">
+                                使用飞书企业自建应用 AppID 与 AppSecret，通过 <b>WebSocket 双向长连接</b>传输信息（无需公网IP或回调域名）。当内核检测到新增监听端口时，自动纳管放行并向飞书推送富文本交互卡片。
+                            </span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <label style="font-size: 12px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                                <input type="checkbox" id="feishu-bot-enabled-toggle" onchange="toggleFeishuBotUI()" style="transform: scale(1.2); cursor: pointer;">
+                                <span>启用飞书机器人</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- 机器人核心凭据与长连接配置 -->
+                    <div style="background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px; margin-bottom: 14px;">
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 12px;">
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🆔 飞书应用 App ID</label>
+                                <input type="text" id="feishu-bot-appid-input" class="input-field" placeholder="cli_xxxxxxxxxxxxxxxx" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
+                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">
+                                    💡 飞书开放平台 ➔ 创建自建应用 ➔ 凭证与基础信息 ➔ App ID。
+                                </div>
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🔑 飞书应用 App Secret (应用密钥)</label>
+                                <input type="password" id="feishu-bot-appsecret-input" class="input-field" placeholder="输入 App Secret（保持 ****** 表示不修改）" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
+                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">
+                                    💡 飞书开放平台 ➔ 凭证与基础信息 ➔ App Secret。
+                                </div>
+                            </div>
+                        </div>
+
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 12px;">
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">💬 告警接收群/会话 ID (Receive ID · 选填)</label>
+                                <input type="text" id="feishu-bot-receiveid-input" class="input-field" placeholder="群ID (oc_xxx) 或用户 OpenID (ou_xxx) · 留空可自动绑定" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
+                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">
+                                    💡 <b>自动绑定特性</b>：留空此项时，启动后只需在飞书群/私聊中向机器人发送任意消息（如 <code>/status</code>），系统将自动绑定并开通告警推送！
+                                </div>
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🔗 群自定义 Webhook 地址 (选填备用)</label>
+                                <input type="text" id="feishu-bot-webhook-input" class="input-field" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
+                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">
+                                    💡 若同时配置了群自定义 Webhook，系统将作为双路冗余通道自动备用。
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 联动选项 -->
+                        <div style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; padding: 10px 12px; background: var(--card-sec); border-radius: 8px; border: 1px solid var(--border-subtle);">
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;">
+                                <input type="checkbox" id="feishu-bot-usews-toggle" checked style="width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer;">
+                                <span><b>启用 WebSocket 长连接模式</b>（持久保持同飞书网关的长连接，无需公网开放端口，支持实时双向指令交互）</span>
+                            </label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;">
+                                <input type="checkbox" id="feishu-auto-manage-listen-ports-toggle" checked style="width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer;">
+                                <span><b>内核新增监听端口时自动纳管放行</b>（检测到新增监听端口时，自动添加至业务端口列表，防止业务受阻或被蜜罐诱捕）</span>
+                            </label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;">
+                                <input type="checkbox" id="feishu-notify-listen-port-toggle" checked style="width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer;">
+                                <span><b>内核新增监听端口时发送飞书卡片提醒</b>（详细报告端口、识别服务、进程名、PID 与纳管放行动作）</span>
+                            </label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;">
+                                <input type="checkbox" id="feishu-notify-ban-toggle" style="width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer;">
+                                <span><b>高危攻击实时封禁告警通知</b>（拦截恶意端口扫描或高危渗透攻击时，向飞书推送封禁 IP 与威胁详情）</span>
+                            </label>
+                        </div>
+
+                        <div style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap;">
+                            <button type="button" class="pill-btn" onclick="testFeishuNotification()" id="btn-test-feishu" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer; border-color: var(--accent); color: var(--accent);">
+                                🧪 校验长连接并测试发送
+                            </button>
+                            <button type="button" class="pill-btn primary" onclick="saveFeishuSettingsOnly()" id="btn-save-feishu" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer;">
+                                💾 保存飞书机器人配置
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 0.10 Poster 富文本推送中心 (poster.push.v1) -->
+                <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 12px; padding: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
+                        <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 220px;">
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span style="font-weight: 700; font-size: 14px; color: var(--text);">📮 Poster 富文本推送</span>
+                                <span class="tag" id="poster-status-badge" style="background: rgba(142, 142, 147, 0.15); color: var(--text-sec); font-weight: 700;">未启用</span>
+                            </div>
+                            <span style="font-size: 11px; color: var(--text-sec); line-height: 1.5;">
+                                将安全事件推送到你自托管的 Poster 服务，按策略类型分为<b>实时推送</b>（封禁/攻击潮/C2 等突发事件即时通知）与<b>定时推送</b>（每日安全日报、静默实时卡）。使用标准 <code>poster.push.v1</code> 协议，仅依赖 Python 标准库。
+                            </span>
+                        </div>
+                        <label style="font-size: 12px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                            <input type="checkbox" id="poster-enabled-toggle" onchange="togglePosterUI()" style="transform: scale(1.2); cursor: pointer;">
+                            <span>启用 Poster 推送</span>
+                        </label>
+                    </div>
+
+                    <div style="background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px; margin-bottom: 14px;">
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 12px;">
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🌐 Poster 服务地址</label>
+                                <input type="text" id="poster-base-url-input" class="input-field" placeholder="https://poster.example.com 或 http://127.0.0.1:8095" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
+                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">💡 公网域名默认放行；本机/内网地址需勾选下方「允许私网地址」。</div>
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🔑 Push Key</label>
+                                <input type="password" id="poster-push-key-input" class="input-field" placeholder="pst_xxxxxxxx...（保持 ****** 表示不修改）" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
+                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">💡 来自 Poster App「添加服务器」生成的独立推送密钥，仅在 config.json 中以 0600 保存。</div>
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">📁 默认频道</label>
+                                <input type="text" id="poster-channel-input" class="input-field" placeholder="portguard" value="portguard" style="width: 100%; font-size: 12px; padding: 8px 10px;">
+                            </div>
+                        </div>
+
+                        <!-- 连接安全选项 -->
+                        <div style="margin-bottom: 14px; padding: 10px 12px; background: var(--card-sec); border-radius: 8px; border: 1px solid var(--border-subtle);">
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-allow-private-toggle" style="accent-color: var(--warning);"><span>⚠️ 允许私网/环回 Poster 地址（仅可信内网）</span></label>
+                        </div>
+
+                        <!-- 类型一：实时推送（突发事件即时通知） -->
+                        <div style="margin-bottom: 14px; padding: 12px 14px; background: var(--card-sec); border-radius: 10px; border: 1px solid var(--border);">
+                            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+                                <span class="tag" style="background: rgba(255, 69, 58, 0.15); color: var(--danger, #ff453a); font-weight: 700;">⚡ 实时推送</span>
+                                <span style="font-weight: 700; font-size: 13px; color: var(--text);">突发事件即时通知</span>
+                            </div>
+                            <div style="font-size: 11px; color: var(--text-sec); margin-bottom: 12px; line-height: 1.5;">检测到攻击、封禁或策略变更时立即推送，不等待周期。适用于需要第一时间响应的安全事件。</div>
+                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px;">
+                                <div>
+                                    <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">攻击潮阈值（次）</label>
+                                    <input type="number" id="poster-wave-threshold-input" class="input-field" min="2" max="1000" value="8" style="width: 100%; padding: 8px 10px;">
+                                </div>
+                                <div>
+                                    <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">攻击潮窗口（秒）</label>
+                                    <input type="number" id="poster-wave-window-input" class="input-field" min="5" max="86400" value="60" style="width: 100%; padding: 8px 10px;">
+                                </div>
+                            </div>
+                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px;">
+                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-ban-toggle" checked style="accent-color: var(--accent);"><span>封禁告警 + 攻击潮聚合</span></label>
+                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-unban-toggle" style="accent-color: var(--accent);"><span>人工解封</span></label>
+                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-port-toggle" checked style="accent-color: var(--accent);"><span>新增监听端口</span></label>
+                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-c2-toggle" checked style="accent-color: var(--accent);"><span>C2 失陷告警</span></label>
+                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-ops-toggle" checked style="accent-color: var(--accent);"><span>运维与系统事件</span></label>
+                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-cluster-toggle" checked style="accent-color: var(--accent);"><span>集群与策略变更</span></label>
+                            </div>
+                        </div>
+
+                        <!-- 类型二：定时推送（周期汇总，静默不打扰） -->
+                        <div style="margin-bottom: 14px; padding: 12px 14px; background: var(--card-sec); border-radius: 10px; border: 1px solid var(--border);">
+                            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+                                <span class="tag" style="background: rgba(90, 200, 250, 0.15); color: var(--accent); font-weight: 700;">🕒 定时推送</span>
+                                <span style="font-weight: 700; font-size: 13px; color: var(--text);">周期汇总与静默看板</span>
+                            </div>
+                            <div style="font-size: 11px; color: var(--text-sec); margin-bottom: 12px; line-height: 1.5;">按设定周期汇总推送，实时卡静默刷新不产生未读打扰。适用于日常态势查看与复盘。</div>
+                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px;">
+                                <div>
+                                    <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">日报发送小时 (0-23)</label>
+                                    <input type="number" id="poster-report-hour-input" class="input-field" min="0" max="23" value="9" style="width: 100%; padding: 8px 10px;">
+                                </div>
+                                <div>
+                                    <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">实时卡刷新（秒）</label>
+                                    <input type="number" id="poster-card-interval-input" class="input-field" min="30" max="86400" value="60" style="width: 100%; padding: 8px 10px;">
+                                </div>
+                            </div>
+                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px;">
+                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-report-toggle" checked style="accent-color: var(--accent);"><span>每日安全日报（每天定时发送）</span></label>
+                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-live-card-toggle" style="accent-color: var(--accent);"><span>安全概览实时卡（静默刷新）</span></label>
+                            </div>
+                        </div>
+
+                        <div style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap;">
+                            <button type="button" class="pill-btn" onclick="testPosterNotification()" id="btn-test-poster" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer; border-color: var(--accent); color: var(--accent);">🧪 测试发送</button>
+                            <button type="button" class="pill-btn primary" onclick="savePosterSettingsOnly()" id="btn-save-poster" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer;">💾 保存 Poster 配置</button>
+                        </div>
+                    </div>
+                </div>
+
+        </div>
+        <div class="bottom-spacer"></div>
+    </div>
+
+
+
     <!-- Page 6: 访问日志 (Access Logs) -->
     <div id="tab-access-logs" style="display: none;">
         <!-- 顶部子页切换吸顶工具栏 (端口访问 / Web 访问) -->
@@ -2056,6 +2093,10 @@
     <button class="dock-btn" id="dock-btn-traps" onclick="switchTab('traps', this)">
         <svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/></svg>
         <span>防御策略</span>
+    </button>
+    <button class="dock-btn" id="dock-btn-push" onclick="switchTab('push', this)">
+        <svg viewBox="0 0 24 24"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2zm-2 1H8v-6c0-2.48 1.51-4.5 4-4.5s4 2.02 4 4.5v6z"/></svg>
+        <span>通知推送</span>
     </button>
     <button class="dock-btn" id="dock-btn-settings" onclick="switchTab('settings', this)">
         <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
@@ -2893,6 +2934,7 @@
         'blacklist': '黑白名单管理',
         'whitelist': '黑白名单管理',
         'traps': '全局防御策略中心',
+        'push': '通知推送中心',
         'settings': '系统防御与全局设置'
     };
 
@@ -3894,7 +3936,7 @@
         }
 
         currentTabKey = actualTab;
-        ['overview', 'logs', 'access-logs', 'iplists', 'traps', 'settings'].forEach(t => {
+        ['overview', 'logs', 'access-logs', 'iplists', 'traps', 'push', 'settings'].forEach(t => {
             const el = document.getElementById(`tab-${t}`);
             if (el) el.style.display = (t === actualTab) ? 'block' : 'none';
         });
@@ -3909,6 +3951,8 @@
             switchIpListSubTab(currentIpListSubTab);
         } else if (actualTab === 'settings') {
             switchSettingsSubTab(currentSettingsSubTab);
+        } else if (actualTab === 'push') {
+            loadSystemSettings();
         }
 
         window.scrollTo({ top: 0, behavior: 'smooth' });
