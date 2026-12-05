@@ -170,6 +170,8 @@ if [ "$ARCHIVE_OK" = false ]; then
     download_file_safe "https://raw.githubusercontent.com/Level6me/portguard/${REF_TARGET}/core/firewall.py" "core/firewall.py" 5000 || true
     download_file_safe "https://raw.githubusercontent.com/Level6me/portguard/${REF_TARGET}/core/mesh.py" "core/mesh.py" 5000 || true
     download_file_safe "https://raw.githubusercontent.com/Level6me/portguard/${REF_TARGET}/core/notify.py" "core/notify.py" 10000 || true
+    download_file_safe "https://raw.githubusercontent.com/Level6me/portguard/${REF_TARGET}/core/poster_client.py" "core/poster_client.py" 8000 || true
+    download_file_safe "https://raw.githubusercontent.com/Level6me/portguard/${REF_TARGET}/core/poster_notify.py" "core/poster_notify.py" 12000 || true
     download_file_safe "https://raw.githubusercontent.com/Level6me/portguard/${REF_TARGET}/core/ws_client.py" "core/ws_client.py" 3000 || true
     mkdir -p core/ws_pb controllers geo collectors templates
     download_file_safe "https://raw.githubusercontent.com/Level6me/portguard/${REF_TARGET}/core/ws_pb/__init__.py" "core/ws_pb/__init__.py" 10 || true
@@ -194,11 +196,16 @@ fi
 
 # 预编译语法完整性验证
 if command -v python3 >/dev/null 2>&1; then
-    if ! python3 -m py_compile web_server.py sentry_daemon.py core/*.py controllers/*.py geo/*.py collectors/*.py 2>/dev/null; then
+    COMPILE_ERR="${TMP_UPDATE_DIR}/compile_errors.log"
+    if ! python3 -m py_compile web_server.py sentry_daemon.py core/*.py controllers/*.py geo/*.py collectors/*.py >"$COMPILE_ERR" 2>&1; then
         echo -e "${RED}[ERROR] 下载的核心代码文件存在语法损坏，终止覆盖更新！${NC}"
+        echo -e "${YELLOW}当前 python3 版本: $(python3 --version 2>&1)${NC}"
+        echo -e "${YELLOW}编译错误详情（前 30 行）：${NC}"
+        head -n 30 "$COMPILE_ERR"
         rm -rf "$TMP_UPDATE_DIR"
         exit 1
     fi
+    rm -f "$COMPILE_ERR"
 fi
 
 echo -e "\n${BLUE}[3/5] 正在校验并补全 GeoIP 全球离线定位数据库...${NC}"
@@ -254,6 +261,11 @@ done
 if [ -s uninstall.sh ]; then
     cp -f uninstall.sh "$INSTALL_DIR/uninstall.sh"
     chmod 755 "$INSTALL_DIR/uninstall.sh"
+fi
+# 同步更新器自身，便于后续修复自动生效
+if [ -s update.sh ]; then
+    cp -f update.sh "$INSTALL_DIR/update.sh"
+    chmod 755 "$INSTALL_DIR/update.sh"
 fi
 
 # 核心配置平滑增量合并 (保留用户自定义规则的前提下注入新版默认特性字段)

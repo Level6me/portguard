@@ -7,8 +7,6 @@
 3. Push Key 只从 config.json 读取，不写日志、不随响应返回；
 4. Base URL 做 SSRF 校验，默认拒绝私网/环回地址（可显式开启）。
 """
-from __future__ import annotations
-
 import ipaddress
 import socket
 import threading

@@ -7,8 +7,6 @@
 - 本机/私有网段自动绕过系统代理
 - 支持标准推送、极简文本推送、实时数据卡片（含 live_status/live_mode）、撤回与图片上传
 """
-from __future__ import annotations
-
 import hashlib
 import ipaddress
 import json
@@ -18,7 +16,7 @@ import random
 import re
 import socket
 import time
-from typing import Any
+from typing import Any, Dict, List, Optional, Union
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,7 +30,7 @@ _CARD_PATH_RE = re.compile(r"/api/v1/cards/([^/?]+)")
 class PosterPushError(RuntimeError):
     """推送请求失败异常，携带 HTTP 状态码与是否可重试语义。"""
 
-    def __init__(self, message: str, *, status: int | None = None, retryable: bool = False):
+    def __init__(self, message: str, *, status: Optional[int] = None, retryable: bool = False):
         super().__init__(message)
         self.status = status
         self.retryable = retryable
@@ -75,7 +73,7 @@ class PosterClient:
         *,
         source: str = "poster-client",
         timeout: float = 10.0,
-        bypass_proxy: bool | None = None,
+        bypass_proxy: Optional[bool] = None,
         max_retries: int = 3,
         backoff_base: float = 0.5,
         backoff_max: float = 8.0,
@@ -95,7 +93,7 @@ class PosterClient:
         )
 
     @staticmethod
-    def _card_key_for(path: str, payload: dict[str, Any] | None) -> str:
+    def _card_key_for(path: str, payload: Optional[Dict[str, Any]]) -> str:
         """优先提取业务 card_key 作为幂等键，保证同一卡片的重试可去重。"""
         if payload:
             for key in ("card_key", "collapse_key", "collapseKey", "id"):
@@ -105,7 +103,7 @@ class PosterClient:
         match = _CARD_PATH_RE.search(path)
         return urllib.parse.unquote(match.group(1)) if match else ""
 
-    def _stable_card_key(self, payload: dict[str, Any]) -> str:
+    def _stable_card_key(self, payload: Dict[str, Any]) -> str:
         """基于 source + 规范化 payload 生成确定性幂等 card_key（auto-<sha256[:32]>）。"""
         canonical = json.dumps(
             payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str
@@ -113,7 +111,7 @@ class PosterClient:
         digest = hashlib.sha256((self.source + "\n" + canonical).encode("utf-8")).hexdigest()
         return f"auto-{digest[:32]}"
 
-    def _retry_delay(self, attempt: int, retry_after: str | None = None) -> float:
+    def _retry_delay(self, attempt: int, retry_after: Optional[str] = None) -> float:
         delay = min(self.backoff_max, self.backoff_base * (2 ** attempt))
         delay *= random.uniform(0.5, 1.0)
         if retry_after:
@@ -128,13 +126,13 @@ class PosterClient:
         method: str,
         path: str,
         *,
-        data: bytes | None = None,
+        data: Optional[bytes] = None,
         content_type: str = "application/json; charset=utf-8",
         idempotency_key: str = "",
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         url = f"{self.base_url}{path}"
         attempts = self.max_retries + 1
-        last_error: PosterPushError | None = None
+        last_error: Optional[PosterPushError] = None
 
         for attempt in range(attempts):
             req = urllib.request.Request(url, data=data, method=method)
@@ -167,13 +165,13 @@ class PosterClient:
 
         raise last_error or PosterPushError("请求失败")
 
-    def _request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _request(self, method: str, path: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
         card_key = self._card_key_for(path, payload)
         idem = f"{self.source}:{card_key}" if card_key else ""
         return self._send_raw(method, path, data=data, idempotency_key=idem)
 
-    def push(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def push(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """发送符合 Poster v1 规范的富文本/结构化消息（自动注入幂等 card_key）。"""
         body = dict(payload)
         if not any(str(body.get(k) or "").strip() for k in ("card_key", "id", "collapse_key", "collapseKey")):
@@ -191,12 +189,12 @@ class PosterClient:
         url: str = "",
         level: str = "active",
         tone: str = "",
-        tags: list[str] | None = None,
+        tags: Optional[List[str]] = None,
         card_key: str = "",
         **extra: Any,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """极简文本推送快捷方法。"""
-        payload: dict[str, Any] = {"title": title, "level": level}
+        payload: Dict[str, Any] = {"title": title, "level": level}
         if body:
             payload["body"] = body
         if channel:
@@ -214,7 +212,7 @@ class PosterClient:
         payload.update(extra)
         return self.push(payload)
 
-    def upsert_live_card(self, card_key: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def upsert_live_card(self, card_key: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """创建或全量更新实时数据卡片（默认静默不弹打扰通知）。"""
         body = dict(payload)
         body.setdefault("notify", False)
@@ -225,25 +223,25 @@ class PosterClient:
         self,
         card_key: str,
         *,
-        metrics: dict[str, Any] | list[dict[str, Any]] | None = None,
-        progress: dict[str, Any] | int | None = None,
-        timeline_append: dict[str, Any] | str | None = None,
-        title: str | None = None,
-        subtitle: str | None = None,
-        footer: str | None = None,
-        tone: str | None = None,
-        card_mode: str | None = None,
-        card_state: str | None = None,
-        state_label: str | None = None,
-        stale_after: int | None = None,
-        auto_unpin_after: int | None = None,
-        complete_ttl: int | None = None,
+        metrics: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = None,
+        progress: Optional[Union[Dict[str, Any], int]] = None,
+        timeline_append: Optional[Union[Dict[str, Any], str]] = None,
+        title: Optional[str] = None,
+        subtitle: Optional[str] = None,
+        footer: Optional[str] = None,
+        tone: Optional[str] = None,
+        card_mode: Optional[str] = None,
+        card_state: Optional[str] = None,
+        state_label: Optional[str] = None,
+        stale_after: Optional[int] = None,
+        auto_unpin_after: Optional[int] = None,
+        complete_ttl: Optional[int] = None,
         notify: bool = False,
         level: str = "active",
         **extra: Any,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """原地增量刷新实时卡片（Deep Merge 变化指标，记录趋势曲线，不新增历史记录）。"""
-        patch: dict[str, Any] = {"notify": notify, "level": level, "source": self.source}
+        patch: Dict[str, Any] = {"notify": notify, "level": level, "source": self.source}
         if metrics is not None:
             patch["metrics"] = metrics
         if progress is not None:
@@ -273,11 +271,11 @@ class PosterClient:
         patch.update(extra)
         return self._request("PATCH", f"/api/v1/cards/{urllib.parse.quote(card_key, safe='')}", patch)
 
-    def delete_card(self, card_key: str) -> dict[str, Any]:
+    def delete_card(self, card_key: str) -> Dict[str, Any]:
         """撤回并删除指定实时卡片。"""
         return self._request("DELETE", f"/api/v1/cards/{urllib.parse.quote(card_key, safe='')}")
 
-    def delete_message(self, message_id_or_card_key: str | int) -> dict[str, Any]:
+    def delete_message(self, message_id_or_card_key: Union[str, int]) -> Dict[str, Any]:
         """按消息 ID 或 card_key 撤回并删除普通消息。"""
         return self._request(
             "DELETE", f"/api/v1/messages/{urllib.parse.quote(str(message_id_or_card_key), safe='')}"
@@ -285,10 +283,10 @@ class PosterClient:
 
     def upload_media(
         self,
-        data_or_path: bytes | str | Path,
+        data_or_path: Union[bytes, str, Path],
         *,
         content_type: str = "",
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """上传图片（PNG/JPEG/WebP/GIF，<= 5MB）到 /api/v1/media，返回包含 url 的字典。"""
         filename = ""
         if isinstance(data_or_path, (str, Path)):
