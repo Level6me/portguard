@@ -76,6 +76,39 @@ class PosterPayloadTests(unittest.TestCase):
         self.assertEqual(payload["channel"], "portguard")
         self.assertEqual(payload["subchannel"], "alerts")
 
+    def test_build_payload_rich_blocks(self):
+        payload = pn.build_payload(
+            "wave", "攻击潮", "摘要", subtitle="60 秒窗口",
+            summary="已触发阈值", footer="PortGuard · 测试",
+            metrics={"ips": {"label": "攻击 IP", "value": "7", "tone": "danger"}},
+            progress={"label": "阈值进度", "status": "7 / 8", "percent": 87},
+            timeline=[{"title": "封禁", "text": "203.0.113.7", "tone": "danger"}],
+            markdown="| 指标 | 数值 |",
+            actions=[{"type": "copy", "label": "复制 IP", "value": "203.0.113.7"}],
+        )
+        self.assertEqual(payload["subtitle"], "60 秒窗口")
+        self.assertEqual(payload["footer"], "PortGuard · 测试")
+        self.assertEqual([b["type"] for b in payload["blocks"]],
+                         ["metrics", "progress", "timeline", "markdown"])
+        self.assertEqual(payload["blocks"][1]["percent"], 87)
+        self.assertEqual(payload["actions"][0]["type"], "copy")
+
+    def test_ban_notification_uses_rich_layout(self):
+        captured = {}
+        def _capture(event, title, body, **kwargs):
+            captured.update(kwargs)
+            captured["title"] = title
+            return True
+        with patch.object(pn, "notify", side_effect=_capture), \
+             patch.object(pn, "_record_ban"):
+            pn.notify_ban("203.0.113.7", reason="密码爆破", level="极高危", port=22)
+        self.assertIn("203.0.113.7", captured["title"])
+        self.assertIn("| 攻击 IP |", captured["markdown"])
+        self.assertIn("- [x] 内核封禁已下发", captured["markdown"])
+        self.assertTrue(captured["subtitle"])
+        self.assertTrue(captured["summary"])
+        self.assertEqual(captured["actions"][0]["value"], "203.0.113.7")
+
     def test_notify_disabled(self):
         with patch.object(pn, "get_poster_config", return_value={"enabled": False, "notify_ban": True}):
             self.assertFalse(pn.notify("ban", "title"))
@@ -224,6 +257,9 @@ class PosterDailyReportTests(_TempDBMixin, unittest.TestCase):
         self.assertIn("今日拦截明细", text)
         self.assertIn("203.0.113.7", text)
         self.assertIn("本地自然日", text)
+        self.assertIn("| 指标 | 数值 |", payload["blocks"][-1]["text"])
+        self.assertIn("progress", [b["type"] for b in payload["blocks"]])
+        self.assertEqual(payload["actions"][0]["type"], "copy")
         self.assertNotIn("pst_secret_xyz", text)
 
 

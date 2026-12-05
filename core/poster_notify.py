@@ -336,7 +336,8 @@ def _event_thread(event):
 
 def build_payload(event, title, body="", *, level=None, tone=None, metrics=None,
                   timeline=None, markdown=None, tags=None, actions=None,
-                  card_key=None, summary=None, pc=None):
+                  card_key=None, summary=None, subtitle=None, footer=None,
+                  progress=None, pc=None):
     """构造符合 poster.push.v1 规范的消息体。"""
     pc = pc or get_poster_config()
     level = _canonical_level(level or _level_of(event if event == "c2" else title))
@@ -344,6 +345,8 @@ def build_payload(event, title, body="", *, level=None, tone=None, metrics=None,
         "channel": str(pc.get("channel") or "portguard").strip() or "portguard",
         "thread": _event_thread(event),
         "title": str(title)[:300],
+        "subtitle": str(subtitle or "")[:300],
+        "footer": str(footer or "")[:240],
         "level": level,
         "tone": tone or _tone_of(level),
         "source": str(pc.get("source") or "portguard"),
@@ -382,6 +385,18 @@ def build_payload(event, title, body="", *, level=None, tone=None, metrics=None,
                 })
         if items:
             blocks.append({"type": "metrics", "items": items[:24]})
+    if isinstance(progress, dict) and progress.get("percent") is not None:
+        try:
+            percent = max(0, min(100, int(progress.get("percent") or 0)))
+        except (TypeError, ValueError):
+            percent = 0
+        blocks.append({
+            "type": "progress",
+            "label": str(progress.get("label") or "进度")[:80],
+            "status": str(progress.get("status") or "")[:48],
+            "percent": percent,
+            "tone": progress.get("tone") or tone or _tone_of(level),
+        })
     if timeline:
         blocks.append({"type": "timeline", "items": list(timeline)[:30]})
     if markdown:
@@ -389,8 +404,34 @@ def build_payload(event, title, body="", *, level=None, tone=None, metrics=None,
     if blocks:
         payload["blocks"] = blocks
     if actions:
-        payload["actions"] = list(actions)[:8]
+        payload["actions"] = [a for a in actions if isinstance(a, dict)][:8]
     return payload
+
+
+def _md_escape(value):
+    """转义 Markdown 表格单元格，避免管道符或换行破坏排版。"""
+    return str(value or "").replace("|", "\\|").replace("\r", " ").replace("\n", " ")[:500]
+
+
+def _md_table(headers, rows):
+    """生成 GFM 表格，Poster Web/iOS 均原生渲染。"""
+    lines = ["| " + " | ".join(_md_escape(h) for h in headers) + " |",
+             "| " + " | ".join("---" for _ in headers) + " |"]
+    for row in rows:
+        lines.append("| " + " | ".join(_md_escape(c) for c in row) + " |")
+    return "\n".join(lines)
+
+
+def _copy_action(label, value):
+    """构造 Poster copy 动作，便于一键复制 IP / 报表内容。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    return {"type": "copy", "label": str(label)[:48], "value": text[:4000]}
+
+
+def _actions(*candidates):
+    return [a for a in candidates if isinstance(a, dict)]
 
 
 def _send_sync(payload, pc=None):
@@ -461,13 +502,22 @@ def test_connection(cfg=None):
     ok, err = validate_endpoint(pc.get("base_url"), pc.get("allow_private_endpoint"))
     if not ok:
         return {"success": False, "msg": err}
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    md = "### 推送配置校验\n\n" + _md_table(
+        ["项目", "状态"], [("推送通道", "Poster · poster.push.v1"),
+                       ("认证", "Push Key 已配置"), ("测试时间", now)]) \
+        + "\n\n---\n\n- [x] 消息已送达 Poster\n- [ ] 请确认目标频道显示正常"
     payload = build_payload(
         "ops", "PortGuard 推送连通性测试",
         "如果你在 Poster 里看到这条消息，说明推送通道已配置成功。",
-        pc=pc,
+        subtitle="通道校验 · Poster v1",
+        summary="Poster 推送通道已连通",
+        pc=pc, level="active", tone="success",
         metrics={"node": {"label": "节点", "value": "PortGuard"},
                  "status": {"label": "状态", "value": "OK", "tone": "success"}},
-        timeline=[{"title": "测试时间", "text": time.strftime("%Y-%m-%d %H:%M:%S")}],
+        timeline=[{"time": now, "title": "测试时间", "text": "连通性校验通过", "tone": "success"}],
+        markdown=md, footer="PortGuard · 配置校验",
+        actions=_actions(_copy_action("复制校验详情", md)),
     )
     ok, msg = _send_sync(payload, pc)
     return {"success": ok, "msg": msg if ok else "测试失败: " + msg}
@@ -475,13 +525,19 @@ def test_connection(cfg=None):
 
 def _query_one(sql, params=()):
     """只读查询单行，异常时返回 None，不影响推送主流程。"""
+    rows = _query_all(sql, params, limit=1)
+    return rows[0] if rows else None
+
+
+def _query_all(sql, params=(), limit=50):
+    """只读查询多行，异常时返回空列表。"""
     conn = None
     try:
         conn = get_db()
-        row = conn.execute(sql, tuple(params)).fetchone()
-        return dict(row) if row else None
+        rows = conn.execute(sql, tuple(params)).fetchall()
+        return [dict(r) for r in rows][:limit]
     except Exception:
-        return None
+        return []
     finally:
         if conn is not None:
             try:
@@ -509,43 +565,87 @@ def _build_task_payload(event, pc, task):
         if not row:
             return None, "当前暂无封禁事件"
         ip = str(row.get("ip") or "-")
-        port = row.get("port") or "-"
+        port = str(row.get("port") or "-")
         level = str(row.get("level") or "高危")
         reason = str(row.get("reason") or row.get("category") or "端口探测")
         country = str(row.get("country") or "分析中")
+        category = str(row.get("category") or "端口探测")
+        md = "### 拦截详情\n\n" + _md_table(
+            ["项目", "内容"],
+            [("攻击 IP", "`%s`" % ip), ("目标端口", "%s (%s)" % (port, row.get("port_name") or "-")),
+             ("威胁等级", level), ("命中原因", reason), ("来源地域", country),
+             ("攻击类型", category), ("拦截时间", row.get("attack_time") or now_text)]) \
+            + "\n\n---\n\n- [x] 内核封禁已下发\n- [ ] 建议复核来源 IP 与业务影响"
         payload = build_payload(
             "ban", "🛡️ 已阻断恶意地址 %s" % ip,
             "触发原因：%s\n目标端口：%s\n威胁等级：%s\n来源地域：%s\n时间：%s" % (
                 reason, port, level, country, row.get("attack_time") or now_text),
-            level=_level_of(level), pc=pc,
+            subtitle="%s · %s · %s" % (level, port, reason),
+            summary="%s 命中 %s，已由内核封禁" % (ip, port),
+            level=_level_of(level), tone=_level_tone(level), pc=pc,
             metrics={
                 "ip": {"label": "攻击 IP", "value": ip[:120], "tone": "danger"},
-                "port": {"label": "目标端口", "value": str(port)},
-                "level": {"label": "威胁等级", "value": level[:60]},
+                "port": {"label": "目标端口", "value": port[:120]},
+                "level": {"label": "威胁等级", "value": level[:60], "tone": _level_tone(level)},
+                "country": {"label": "来源地域", "value": country[:120]},
             },
-            tags=[str(row.get("category") or ""), country])
+            timeline=[{"time": row.get("attack_time") or now_text, "title": "触发封禁",
+                       "text": reason, "tone": "danger"}],
+            markdown=md, footer="PortGuard · 内核主动诱捕防御",
+            tags=[category, country],
+            actions=_actions(_copy_action("复制攻击 IP", ip), _copy_action("复制拦截详情", md)))
         return payload, ""
 
     if event == "wave":
         window = _clamp_int(task.get("window"), 60, 5, 86400)
+        threshold = _clamp_int(task.get("threshold"), 8, 2, 1000)
         row = _query_one(
             "SELECT COUNT(*) AS c, COUNT(DISTINCT ip) AS ips FROM events "
             "WHERE status = 'BANNED' AND timestamp >= ?",
             (int(time.time()) - window,))
         total = int((row or {}).get("c") or 0)
-        ips = int((row or {}).get("ips") or 0)
+        ip_count = int((row or {}).get("ips") or 0)
         if not total:
             return None, "当前 %d 秒窗口内暂无封禁事件" % window
+        recent = _query_all(
+            "SELECT ip, port, level, attack_time, timestamp FROM events "
+            "WHERE status = 'BANNED' AND timestamp >= ? ORDER BY timestamp DESC LIMIT 6",
+            (int(time.time()) - window,))
+        ips = [str(r.get("ip") or "-") for r in recent]
+        md = "### 攻击潮概览\n\n" + _md_table(
+            ["指标", "数值"],
+            [("窗口封禁事件", str(total)), ("攻击 IP", str(ip_count)),
+             ("统计窗口", "%d 秒" % window), ("任务阈值", "%d 个 IP" % threshold),
+             ("汇总时间", now_text)]) + "\n\n"
+        if recent:
+            md += "**窗口内最新封禁**\n\n" + _md_table(
+                ["时间", "IP", "端口", "等级"],
+                [(r.get("attack_time") or "-", r.get("ip") or "-",
+                  r.get("port") or "-", r.get("level") or "-") for r in recent]) + "\n\n"
+        md += "---\n\n处置建议：\n\n- [ ] 检查云安全组与业务暴露面\n- [ ] 确认是否为正常业务探测"
+        percent = min(100, int(ip_count * 100 / threshold))
         payload = build_payload(
-            "wave", "🚨 攻击潮聚合告警：%d 个地址在 %d 秒内被阻断" % (ips, window),
+            "wave", "🚨 攻击潮聚合告警：%d 个地址在 %d 秒内被阻断" % (ip_count, window),
             "按当前任务窗口实时汇总。\n封禁事件：%d 条\n攻击 IP：%d 个\n时间：%s" % (
-                total, ips, now_text),
-            level="critical", pc=pc,
+                total, ip_count, now_text),
+            subtitle="%d 秒窗口 · 阈值 %d" % (window, threshold),
+            summary="%d 个 IP 在 %d 秒内被阻断" % (ip_count, window),
+            level="critical", tone="danger", pc=pc,
             metrics={
-                "count": {"label": "窗口封禁数", "value": str(total), "tone": "danger"},
-                "ips": {"label": "攻击 IP", "value": str(ips)},
-                "window": {"label": "统计窗口", "value": "%d 秒" % window},
-            })
+                "events": {"label": "窗口封禁数", "value": str(total), "tone": "danger"},
+                "ips": {"label": "攻击 IP", "value": str(ip_count)},
+                "window": {"label": "统计窗口", "value": str(window), "unit": "秒"},
+            },
+            progress={"label": "攻击潮阈值进度", "status": "%d / %d IP" % (ip_count, threshold),
+                      "percent": percent, "tone": "danger"},
+            timeline=[{
+                "time": r.get("timestamp") or now_text,
+                "title": str(r.get("ip") or "未知 IP"),
+                "text": "端口 %s · %s" % (r.get("port") or "-", r.get("level") or "-"),
+                "tone": "danger",
+            } for r in recent],
+            markdown=md, footer="PortGuard · 攻击潮聚合",
+            actions=_actions(_copy_action("复制攻击 IP", "\n".join(ips)), _copy_action("复制告警详情", md)))
         return payload, ""
 
     if event == "unban":
@@ -556,12 +656,23 @@ def _build_task_payload(event, pc, task):
             return None, "当前暂无解封记录"
         ip = str(row.get("ip") or "-")
         operator = str(row.get("source_node") or "控制台")
+        unban_time = str(row.get("unban_time") or now_text)
+        md = "### 解封记录\n\n" + _md_table(
+            ["项目", "内容"],
+            [("已解封 IP", "`%s`" % ip), ("操作人", operator), ("解封时间", unban_time),
+             ("汇总时间", now_text)]) + "\n\n---\n\n- [x] 已从封禁列表移除\n- [ ] 建议确认后续访问行为"
         payload = build_payload(
             "unban", "🔓 已解封 %s" % ip,
-            "操作人：%s\n解封时间：%s\n汇总时间：%s" % (
-                operator, row.get("unban_time") or "-", now_text),
-            level="passive", pc=pc,
-            metrics={"ip": {"label": "已解封 IP", "value": ip[:120]}})
+            "操作人：%s\n解封时间：%s\n汇总时间：%s" % (operator, unban_time, now_text),
+            subtitle="操作人：%s" % operator,
+            summary="%s 已由 %s 解封" % (ip, operator),
+            level="passive", tone="success", pc=pc,
+            metrics={"ip": {"label": "已解封 IP", "value": ip[:120], "tone": "success"},
+                     "operator": {"label": "操作人", "value": operator[:120]}},
+            timeline=[{"time": unban_time, "title": "人工解封",
+                       "text": "操作人：%s" % operator, "tone": "success"}],
+            markdown=md, footer="PortGuard · 封禁管理",
+            actions=_actions(_copy_action("复制 IP", ip)))
         return payload, ""
 
     if event == "new_port":
@@ -573,15 +684,25 @@ def _build_task_payload(event, pc, task):
         if not details:
             return None, "当前未获取到监听端口（仅支持 Linux /proc）"
         items = sorted(details.values(), key=lambda x: x.get("port", 0))[:20]
-        timeline = [{
-            "title": "端口 %s" % item.get("port"),
-            "text": "%s (PID %s)" % (item.get("process") or "未知进程", item.get("pid") or "-"),
-        } for item in items]
+        rows = [(str(i.get("port") or "-"), str(i.get("process") or "未知进程"), str(i.get("pid") or "-"))
+                for i in items]
+        md = "### 当前监听端口快照\n\n" + _md_table(["端口", "进程", "PID"], rows) \
+            + "\n\n---\n\n- [x] 已从内核 LISTEN 状态实时读取\n- [ ] 请确认端口属于预期业务"
         payload = build_payload(
             "new_port", "🆕 当前监听端口快照（%d 个）" % len(details),
             "按当前任务策略实时读取内核 LISTEN 端口。\n时间：%s" % now_text,
-            level="active", pc=pc, timeline=timeline,
-            metrics={"ports": {"label": "监听端口", "value": str(len(details))}})
+            subtitle="内核 LISTEN · 实时读取",
+            summary="当前共 %d 个监听端口" % len(details),
+            level="active", tone="accent", pc=pc,
+            metrics={"ports": {"label": "监听端口", "value": str(len(details))}},
+            timeline=[{
+                "time": now_text,
+                "title": "端口 %s" % i.get("port"),
+                "text": "%s (PID %s)" % (i.get("process") or "未知进程", i.get("pid") or "-"),
+            } for i in items[:10]],
+            markdown=md, footer="PortGuard · 监听端口巡检",
+            actions=_actions(_copy_action("复制端口列表", "\n".join(r[0] for r in rows)),
+                             _copy_action("复制快照", md)))
         return payload, ""
 
     if event == "c2":
@@ -592,50 +713,96 @@ def _build_task_payload(event, pc, task):
             alerts = []
         if not alerts:
             return None, "当前未发现 C2 失陷告警"
-        timeline = [{
-            "title": str(a.get("remote_ip") or "未知 IP"),
-            "text": "%s · %s · %s" % (
+        timeline = []
+        rows = []
+        ips = []
+        for a in alerts[:10]:
+            if not isinstance(a, dict):
+                continue
+            remote = str(a.get("remote_ip") or a.get("ip") or "未知 IP")
+            ips.append(remote)
+            detail = "%s · %s · %s" % (
                 a.get("direction_desc") or a.get("direction") or "-",
-                a.get("process") or "未知进程", a.get("reason") or "可疑连线")[:1000],
-            "tone": "danger",
-        } for a in alerts[:10] if isinstance(a, dict)]
+                a.get("process") or "未知进程", a.get("reason") or "可疑连线")
+            timeline.append({"time": a.get("time") or now_text, "title": remote,
+                             "text": detail[:1000], "tone": "danger"})
+            rows.append((remote, str(a.get("local_ip") or "-") + ":" + str(a.get("local_port") or "-"),
+                         a.get("direction") or "-", a.get("process") or "-", a.get("reason") or "-"))
+        md = "### C2 失陷告警\n\n" + _md_table(
+            ["指标", "数值"], [("告警条数", str(len(alerts))), ("检测时间", now_text)]) + "\n\n"
+        if rows:
+            md += "**活跃连接**\n\n" + _md_table(
+                ["远端 IP", "本地地址", "方向", "进程", "原因"], rows) + "\n\n"
+        md += "---\n\n- [ ] 立即排查对应进程\n- [ ] 检查出站规则与主机失陷迹象"
         payload = build_payload(
             "c2", "🚨 疑似 C2 反向连线失陷告警（%d 条）" % len(alerts),
             "检测到主机与可疑地址建立连接，请立即排查进程与出站规则。\n时间：%s" % now_text,
-            level="critical", pc=pc, timeline=timeline,
-            metrics={"alerts": {"label": "失陷告警", "value": str(len(alerts)), "tone": "danger"}})
+            subtitle="严重 · 主机失陷风险",
+            summary="发现 %d 条与封禁地址的活跃连接" % len(alerts),
+            level="critical", tone="danger", pc=pc,
+            metrics={"alerts": {"label": "失陷告警", "value": str(len(alerts)), "tone": "danger"}},
+            timeline=timeline, markdown=md, footer="PortGuard · 失陷检测",
+            actions=_actions(_copy_action("复制可疑 IP", "\n".join(ips)), _copy_action("复制告警详情", md)))
         return payload, ""
 
     if event in ("ops", "cluster"):
         cfg = load_config()
         if event == "ops":
             traps = cfg.get("traps") or []
+            paused = bool(cfg.get("defense_paused"))
+            md = "### 当前运维态势\n\n" + _md_table(
+                ["项目", "内容"],
+                [("防御模式", str(cfg.get("defense_mode") or "standard")),
+                 ("防御状态", "已暂停" if paused else "运行中"),
+                 ("诱捕端口", str(len(traps))),
+                 ("控制台端口", str(cfg.get("web_port") or 9099)),
+                 ("节点", str(cfg.get("node_name") or "本机节点")),
+                 ("快照时间", now_text)]) + "\n\n---\n\n- [x] 快照已生成\n- [ ] 请按运维流程跟进"
             payload = build_payload(
                 "ops", "⚙️ 当前运维态势",
                 "按当前任务策略生成的实时运维快照。\n时间：%s" % now_text,
-                level="active", pc=pc,
+                subtitle="节点：%s" % str(cfg.get("node_name") or "本机节点"),
+                summary="防御%s · 诱捕端口 %d 个" % ("已暂停" if paused else "运行中", len(traps)),
+                level="active", tone="warning" if paused else "success", pc=pc,
                 metrics={
                     "mode": {"label": "防御模式", "value": str(cfg.get("defense_mode") or "standard")},
-                    "paused": {"label": "防御状态", "value": "已暂停" if cfg.get("defense_paused") else "运行中",
-                               "tone": "warning" if cfg.get("defense_paused") else "success"},
+                    "paused": {"label": "防御状态", "value": "已暂停" if paused else "运行中",
+                               "tone": "warning" if paused else "success"},
                     "traps": {"label": "诱捕端口", "value": str(len(traps))},
                     "web_port": {"label": "控制台端口", "value": str(cfg.get("web_port") or 9099)},
-                })
+                },
+                timeline=[{"time": now_text, "title": "运维快照",
+                           "text": "防御%s" % ("已暂停" if paused else "运行中"),
+                           "tone": "warning" if paused else "success"}],
+                markdown=md, footer="PortGuard · 运维审计",
+                actions=_actions(_copy_action("复制运维快照", md)))
             return payload, ""
         cs = cfg.get("cluster_sync") if isinstance(cfg.get("cluster_sync"), dict) else {}
         nodes = cs.get("cluster_nodes") if isinstance(cs.get("cluster_nodes"), list) else []
-        timeline = [{
-            "title": str(n.get("ip") or "未知节点"),
-            "text": "端口 %s · %s" % (n.get("port") or "-", n.get("remark") or "协同节点")
-        } for n in nodes[:10] if isinstance(n, dict)]
+        rows = [(str(n.get("ip") or "-"), str(n.get("port") or "-"), str(n.get("remark") or "-"),
+                 str(n.get("status") or "-")) for n in nodes[:10] if isinstance(n, dict)]
+        md = "### 当前集群态势\n\n" + _md_table(
+            ["指标", "内容"],
+            [("集群同步", "已启用" if cs.get("enabled") else "未启用"),
+             ("协同节点", str(len(nodes))), ("快照时间", now_text)]) + "\n\n"
+        if rows:
+            md += "**协同节点**\n\n" + _md_table(["节点 IP", "端口", "备注", "状态"], rows) + "\n\n"
+        md += "---\n\n- [x] 集群快照已生成\n- [ ] 请确认各节点策略一致"
         payload = build_payload(
             "cluster", "🌐 当前集群态势（%d 个节点）" % len(nodes),
             "按当前任务策略生成的实时集群快照。\n时间：%s" % now_text,
-            level="active", pc=pc, timeline=timeline,
-            metrics={
-                "enabled": {"label": "集群同步", "value": "已启用" if cs.get("enabled") else "未启用"},
-                "nodes": {"label": "协同节点", "value": str(len(nodes))},
-            })
+            subtitle="集群同步：%s" % ("已启用" if cs.get("enabled") else "未启用"),
+            summary="当前 %d 个协同节点" % len(nodes),
+            level="active", tone="indigo", pc=pc,
+            timeline=[{
+                "time": now_text,
+                "title": str(n.get("ip") or "未知节点"),
+                "text": "端口 %s · %s" % (n.get("port") or "-", n.get("remark") or "协同节点"),
+            } for n in nodes[:10] if isinstance(n, dict)],
+            markdown=md, footer="PortGuard · 集群协同",
+            metrics={"enabled": {"label": "集群同步", "value": "已启用" if cs.get("enabled") else "未启用"},
+                     "nodes": {"label": "协同节点", "value": str(len(nodes))}},
+            actions=_actions(_copy_action("复制集群快照", md)))
         return payload, ""
 
     if event == "report":
@@ -678,19 +845,47 @@ def push_now_task(cfg=None, task=None):
 # 具体事件
 # ---------------------------------------------------------------------------
 
+def _level_tone(level):
+    text = str(level or "")
+    if "极高危" in text or "严重" in text or "高危" in text:
+        return "danger"
+    if "中危" in text or "警告" in text:
+        return "warning"
+    return "accent"
+
+
 def notify_ban(ip, reason="", level="", port=0, country="", category="", cfg=None):
-    title = "🛡️ 已阻断恶意地址 %s" % ip
-    body = "触发原因：%s\n目标端口：%s\n威胁等级：%s\n来源地域：%s\n时间：%s" % (
-        reason or "未知", port or "-", level or "未知", country or "分析中",
-        time.strftime("%Y-%m-%d %H:%M:%S"))
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    ip = str(ip or "-")
+    level = str(level or "高危")
+    reason = str(reason or "未知")
+    port_text = str(port or "-")
+    country = str(country or "分析中")
+    category = str(category or "端口探测")
+    body = "攻击 IP %s 命中 %s（%s），已由内核封禁。" % (ip, port_text, reason)
     metrics = {
-        "ip": {"label": "攻击 IP", "value": str(ip)[:120], "tone": "danger"},
-        "port": {"label": "目标端口", "value": str(port or "-")},
-        "level": {"label": "威胁等级", "value": str(level or "未知"),
-                  "tone": "danger" if "极高危" in str(level) else "warning"},
+        "ip": {"label": "攻击 IP", "value": ip[:120], "tone": "danger"},
+        "port": {"label": "目标端口", "value": port_text[:120]},
+        "level": {"label": "威胁等级", "value": level[:60], "tone": _level_tone(level)},
+        "country": {"label": "来源地域", "value": country[:120]},
     }
-    ok = notify("ban", title, body, level=_level_of(level or "高危"), metrics=metrics,
-                tags=[str(category or ""), str(country or "")], cfg=cfg)
+    md = "### 拦截详情\n\n" + _md_table(
+        ["项目", "内容"],
+        [("攻击 IP", "`%s`" % ip), ("目标端口", port_text), ("威胁等级", level),
+         ("命中原因", reason), ("来源地域", country), ("攻击类型", category),
+         ("拦截时间", now)]) + "\n\n---\n\n- [x] 内核封禁已下发\n- [ ] 建议复核来源 IP 与业务影响"
+    ok = notify(
+        "ban", "🛡️ 已阻断恶意地址 %s" % ip, body,
+        subtitle="%s · %s · %s" % (level, port_text, reason),
+        summary="%s 命中 %s，已由内核封禁" % (ip, port_text),
+        level=_level_of(level or "高危"), tone=_level_tone(level),
+        metrics=metrics,
+        timeline=[{"time": now, "title": "触发封禁", "text": reason, "tone": "danger"}],
+        markdown=md,
+        footer="PortGuard · 内核主动诱捕防御",
+        tags=[category, country],
+        actions=_actions(_copy_action("复制攻击 IP", ip), _copy_action("复制拦截详情", md)),
+        cfg=cfg)
     _record_ban(ip, cfg)
     return ok
 
@@ -712,52 +907,177 @@ def _record_ban(ip, cfg=None):
         global _LAST_WAVE_TS
         if len(recent) >= threshold and now - _LAST_WAVE_TS >= window:
             _LAST_WAVE_TS = now
-            notify_wave(len(recent), window, cfg=cfg)
+            notify_wave(len(recent), window, cfg=cfg, threshold=threshold)
 
 
-def notify_wave(count, window_seconds, cfg=None):
-    title = "🚨 攻击潮聚合告警：%d 个地址在 %d 秒内被阻断" % (count, window_seconds)
-    body = "短时间内出现大量封禁事件，建议检查云安全组与业务暴露面。\n时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S")
-    return notify("wave", title, body, level="critical", tags=["攻击潮"], cfg=cfg,
-                  metrics={"count": {"label": "窗口封禁数", "value": str(count), "tone": "danger"}})
+def notify_wave(count, window_seconds, cfg=None, threshold=None):
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    threshold = max(2, int(threshold or get_poster_config(cfg).get("wave_threshold") or 8))
+    window = max(5, int(window_seconds or 60))
+    percent = min(100, int(count * 100 / threshold))
+    recent = _query_all(
+        "SELECT ip, port, level, attack_time, timestamp FROM events "
+        "WHERE status = 'BANNED' AND timestamp >= ? ORDER BY timestamp DESC LIMIT 6",
+        (int(time.time()) - window,))
+    ips = [str(r.get("ip") or "-") for r in recent]
+    timeline = [{
+        "time": r.get("timestamp") or now,
+        "title": str(r.get("ip") or "未知 IP"),
+        "text": "端口 %s · %s" % (r.get("port") or "-", r.get("level") or "未知等级"),
+        "tone": "danger",
+    } for r in recent]
+    md = "### 攻击潮概览\n\n" + _md_table(
+        ["指标", "数值"],
+        [("窗口封禁 IP", str(count)), ("统计窗口", "%d 秒" % window),
+         ("告警阈值", "%d 个 IP" % threshold), ("触发时间", now)]) + "\n\n"
+    if ips:
+        md += "**窗口内最新封禁**\n\n" + _md_table(["时间", "IP", "端口", "等级"], [
+            (r.get("attack_time") or "-", r.get("ip") or "-", r.get("port") or "-", r.get("level") or "-")
+            for r in recent]) + "\n\n"
+    md += "---\n\n处置建议：\n\n- [ ] 检查云安全组与业务暴露面\n- [ ] 确认是否为正常业务探测\n- [ ] 必要时上调诱捕阈值"
+    return notify(
+        "wave", "🚨 攻击潮聚合告警：%d 个地址在 %d 秒内被阻断" % (count, window),
+        "短时间内出现大量封禁事件：%d 个 IP / %d 秒。建议检查云安全组与业务暴露面。" % (count, window),
+        subtitle="%d 秒窗口 · 阈值 %d · 已触发" % (window, threshold),
+        summary="%d 个 IP 在 %d 秒内被阻断，超过阈值 %d" % (count, window, threshold),
+        level="critical", tone="danger", tags=["攻击潮"], cfg=cfg,
+        metrics={
+            "ips": {"label": "窗口封禁 IP", "value": str(count), "tone": "danger"},
+            "window": {"label": "统计窗口", "value": str(window), "unit": "秒"},
+            "threshold": {"label": "告警阈值", "value": str(threshold), "unit": "个 IP"},
+        },
+        progress={"label": "攻击潮阈值进度", "status": "%d / %d IP" % (count, threshold),
+                  "percent": percent, "tone": "danger"},
+        timeline=timeline,
+        markdown=md,
+        footer="PortGuard · 攻击潮聚合",
+        actions=_actions(_copy_action("复制攻击 IP", "\n".join(ips)), _copy_action("复制告警详情", md)))
 
 
 def notify_unban(ip, operator="", cfg=None):
-    return notify("unban", "🔓 已解封 %s" % ip,
-                  "操作人：%s\n时间：%s" % (operator or "控制台", time.strftime("%Y-%m-%d %H:%M:%S")),
-                  level="passive", cfg=cfg)
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    ip = str(ip or "-")
+    operator = str(operator or "控制台")
+    md = "### 解封记录\n\n" + _md_table(
+        ["项目", "内容"], [("已解封 IP", "`%s`" % ip), ("操作人", operator), ("解封时间", now)]) \
+        + "\n\n---\n\n- [x] 已从封禁列表移除\n- [ ] 建议确认该 IP 后续访问行为"
+    return notify(
+        "unban", "🔓 已解封 %s" % ip,
+        "操作人：%s\n时间：%s" % (operator, now),
+        subtitle="操作人：%s" % operator,
+        summary="%s 已由 %s 解封" % (ip, operator),
+        level="passive", tone="success", cfg=cfg,
+        metrics={"ip": {"label": "已解封 IP", "value": ip[:120], "tone": "success"},
+                 "operator": {"label": "操作人", "value": operator[:120]}},
+        timeline=[{"time": now, "title": "人工解封", "text": "操作人：%s" % operator, "tone": "success"}],
+        markdown=md,
+        footer="PortGuard · 封禁管理",
+        actions=_actions(_copy_action("复制 IP", ip)))
 
 
 def notify_new_port(port, name="", process="", pid=0, action="", cfg=None):
-    return notify("new_port", "🆕 检测到新增监听端口 %s" % port,
-                  "服务：%s\n进程：%s (PID %s)\n处置：%s" % (name or "-", process or "-", pid or "-", action or "-"),
-                  level="active", cfg=cfg,
-                  metrics={"port": {"label": "端口", "value": str(port)}})
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    port = str(port or "-")
+    name = str(name or "-")
+    process = str(process or "-")
+    action = str(action or "已自动纳管")
+    md = "### 新增监听端口\n\n" + _md_table(
+        ["项目", "内容"],
+        [("端口", port), ("服务", name), ("进程", process), ("PID", str(pid or "-")),
+         ("处置", action), ("发现时间", now)]) + "\n\n---\n\n- [x] 已纳入监听端口巡检\n- [ ] 请确认该服务属于预期业务"
+    return notify(
+        "new_port", "🆕 检测到新增监听端口 %s" % port,
+        "服务：%s\n进程：%s (PID %s)\n处置：%s" % (name, process, pid or "-", action),
+        subtitle="%s · %s" % (name, process),
+        summary="发现新增监听端口 %s（%s）" % (port, name),
+        level="active", tone="accent", cfg=cfg,
+        metrics={"port": {"label": "端口", "value": port},
+                 "service": {"label": "服务", "value": name[:120]}},
+        timeline=[{"time": now, "title": "端口 %s" % port, "text": "%s (PID %s)" % (process, pid or "-")}],
+        markdown=md,
+        footer="PortGuard · 监听端口巡检",
+        actions=_actions(_copy_action("复制端口", port), _copy_action("复制详情", md)))
 
 
 def notify_c2(alerts, cfg=None):
-    count = len(alerts) if isinstance(alerts, (list, tuple)) else 1
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    alerts = alerts if isinstance(alerts, (list, tuple)) else []
+    count = len(alerts) or 1
     timeline = []
-    for item in (alerts or [])[:10]:
-        if isinstance(item, dict):
-            timeline.append({"title": str(item.get("ip") or "未知 IP"),
-                             "text": str(item.get("detail") or item.get("reason") or "疑似 C2 反向连线")[:1000],
-                             "tone": "danger"})
-    return notify("c2", "🚨 疑似 C2 反向连线失陷告警（%d 条）" % count,
-                  "检测到主机与可疑 C2 地址建立连接，请立即排查进程与出站规则。",
-                  level="critical", timeline=timeline, cfg=cfg)
+    rows = []
+    ips = []
+    for item in alerts[:10]:
+        if not isinstance(item, dict):
+            continue
+        remote = str(item.get("remote_ip") or item.get("ip") or "未知 IP")
+        ips.append(remote)
+        detail = "%s · %s · %s" % (
+            item.get("direction_desc") or item.get("direction") or "-",
+            item.get("process") or "未知进程", item.get("reason") or "可疑连线")
+        timeline.append({"time": item.get("time") or now, "title": remote, "text": detail[:1000], "tone": "danger"})
+        rows.append((remote, str(item.get("local_ip") or "-") + ":" + str(item.get("local_port") or "-"),
+                     item.get("direction") or "-", item.get("process") or "-", item.get("reason") or "-"))
+    md = "### C2 失陷告警\n\n" + _md_table(
+        ["指标", "数值"], [("告警条数", str(count)), ("检测时间", now)]) + "\n\n"
+    if rows:
+        md += "**活跃连接**\n\n" + _md_table(["远端 IP", "本地地址", "方向", "进程", "原因"], rows) + "\n\n"
+    md += "---\n\n- [ ] 立即排查对应进程\n- [ ] 检查出站规则与主机失陷迹象"
+    return notify(
+        "c2", "🚨 疑似 C2 反向连线失陷告警（%d 条）" % count,
+        "检测到主机与可疑地址建立连接，请立即排查进程与出站规则。",
+        subtitle="严重 · 主机失陷风险",
+        summary="发现 %d 条与封禁地址的活跃连接" % count,
+        level="critical", tone="danger", cfg=cfg,
+        metrics={"alerts": {"label": "失陷告警", "value": str(count), "tone": "danger"},
+                 "checked": {"label": "检测时间", "value": now}},
+        timeline=timeline,
+        markdown=md,
+        footer="PortGuard · 失陷检测",
+        actions=_actions(_copy_action("复制可疑 IP", "\n".join(ips)), _copy_action("复制告警详情", md)))
 
 
 def notify_ops(action, detail="", cfg=None):
-    return notify("ops", "⚙️ 运维事件：%s" % action,
-                  "%s\n时间：%s" % (detail, time.strftime("%Y-%m-%d %H:%M:%S")),
-                  level="active", cfg=cfg)
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    action = str(action or "运维事件")
+    detail = str(detail or "")
+    node = str((get_poster_config(cfg)).get("source") or "portguard")
+    md = "### 运维事件\n\n" + _md_table(
+        ["项目", "内容"], [("事件", action), ("详情", detail or "-"), ("节点", node), ("时间", now)]) \
+        + "\n\n---\n\n- [x] 事件已记录并推送\n- [ ] 请按运维流程跟进"
+    return notify(
+        "ops", "⚙️ 运维事件：%s" % action,
+        "%s\n时间：%s" % (detail, now),
+        subtitle="节点：%s" % node,
+        summary="%s · %s" % (action, detail[:80]),
+        level="active", tone="accent", cfg=cfg,
+        metrics={"event": {"label": "事件", "value": action[:120]},
+                 "node": {"label": "节点", "value": node[:120]}},
+        timeline=[{"time": now, "title": action, "text": detail or "运维事件已触发"}],
+        markdown=md,
+        footer="PortGuard · 运维审计",
+        actions=_actions(_copy_action("复制事件详情", md)))
 
 
 def notify_cluster(action, detail="", cfg=None):
-    return notify("cluster", "🌐 集群与策略事件：%s" % action,
-                  "%s\n节点：%s" % (detail, str((get_poster_config(cfg)).get("source") or "portguard")),
-                  level="active", cfg=cfg)
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    action = str(action or "集群事件")
+    detail = str(detail or "")
+    node = str((get_poster_config(cfg)).get("source") or "portguard")
+    md = "### 集群与策略事件\n\n" + _md_table(
+        ["项目", "内容"], [("事件", action), ("详情", detail or "-"), ("本地节点", node), ("时间", now)]) \
+        + "\n\n---\n\n- [x] 集群事件已记录\n- [ ] 请确认各节点策略一致"
+    return notify(
+        "cluster", "🌐 集群与策略事件：%s" % action,
+        "%s\n节点：%s" % (detail, node),
+        subtitle="本地节点：%s" % node,
+        summary="集群事件：%s" % action,
+        level="active", tone="indigo", cfg=cfg,
+        metrics={"event": {"label": "事件", "value": action[:120]},
+                 "node": {"label": "本地节点", "value": node[:120]}},
+        timeline=[{"time": now, "title": action, "text": detail or "集群事件已触发", "tone": "indigo"}],
+        markdown=md,
+        footer="PortGuard · 集群协同",
+        actions=_actions(_copy_action("复制事件详情", md)))
 
 
 # ---------------------------------------------------------------------------
@@ -896,16 +1216,37 @@ def collect_stats(include_details=False):
 def _build_live_card_payload(pc, task=None):
     """用当前统计生成实时卡载荷，供周期任务与立即推送共用。"""
     stats = collect_stats()
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    threshold = _clamp_int((task or {}).get("threshold") or pc.get("wave_threshold"), 8, 2, 1000)
+    percent = min(100, int(stats["today_events"] * 100 / threshold))
+    md = "### 安全概览\n\n" + _md_table(
+        ["指标", "数值"],
+        [("统计周期", "本地自然日 00:00 至今"),
+         ("安全事件", str(stats["today_events"])),
+         ("攻击 IP", str(stats["today_ips"])),
+         ("生效封禁", str(stats["active_bans"])),
+         ("高频地域", stats["top_country"]),
+         ("高频端口", str(stats["top_port"])),
+         ("更新时间", now)])
     payload = build_payload(
-        "ops", "PortGuard 安全概览", "今日 00:00 至今威胁态势（实时卡静默更新）", pc=pc,
+        "ops", "PortGuard 安全概览", "今日 00:00 至今威胁态势（实时卡静默更新）",
+        subtitle="本地自然日 · 静默看板",
+        summary="今日 %d 条事件 / %d 个攻击 IP / %d 个生效封禁" % (
+            stats["today_events"], stats["today_ips"], stats["active_bans"]),
+        level="active", tone="accent", pc=pc,
         metrics={
-            "events": {"label": "今日事件", "value": str(stats["today_events"])},
-            "ips": {"label": "攻击 IP", "value": str(stats["today_ips"])},
+            "events": {"label": "今日事件", "value": str(stats["today_events"]), "tone": "accent"},
+            "ips": {"label": "攻击 IP", "value": str(stats["today_ips"]), "tone": "warning"},
             "bans": {"label": "生效封禁", "value": str(stats["active_bans"]), "tone": "danger"},
             "country": {"label": "Top 地域", "value": stats["top_country"][:120]},
-            "port": {"label": "Top 端口", "value": stats["top_port"]},
+            "port": {"label": "Top 端口", "value": str(stats["top_port"])},
         },
-        timeline=[{"title": "更新于", "text": time.strftime("%Y-%m-%d %H:%M:%S")}],
+        progress={"label": "攻击潮阈值进度",
+                  "status": "%d / %d 次" % (stats["today_events"], threshold),
+                  "percent": percent, "tone": "warning"},
+        timeline=[{"time": now, "title": "快照更新", "text": "威胁态势已刷新"}],
+        markdown=md,
+        footer="PortGuard · 实时安全概览",
         card_key=_task_card_key(task) if task is not None else OVERVIEW_CARD_KEY,
     )
     payload["notify"] = False
@@ -958,38 +1299,55 @@ def update_live_card(cfg=None, task=None):
 def _build_report_payload(pc, task=None):
     """用当前自然日统计生成日报载荷，供周期任务与立即推送共用。"""
     stats = collect_stats(include_details=True)
-    lines = [
-        "### PortGuard 安全日报", "",
-        "- 统计周期：今日 00:00 至今（本地时间）",
-        "- 安全事件：**%d** 条" % stats["today_events"],
-        "- 攻击 IP：**%d** 个" % stats["today_ips"],
-        "- 当前生效封禁：**%d** 个" % stats["active_bans"],
-        "- 高频来源地域：%s" % stats["top_country"],
-        "- 高频目标端口：%s %s" % (stats["top_port"], stats["top_port_name"]),
-    ]
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
     details = stats["ban_details"]
+    threshold = _clamp_int((task or {}).get("threshold") or pc.get("wave_threshold"), 8, 2, 1000)
+    percent = min(100, int(stats["today_events"] * 100 / threshold))
+    md = "### PortGuard 安全日报\n\n**统计周期**：本地自然日（00:00 至今）\n\n"
+    md += _md_table(["指标", "数值"], [
+        ("安全事件", str(stats["today_events"])),
+        ("攻击 IP", str(stats["today_ips"])),
+        ("当前生效封禁", str(stats["active_bans"])),
+        ("高频来源地域", stats["top_country"]),
+        ("高频目标端口", "%s %s" % (stats["top_port"], stats["top_port_name"])),
+        ("生成时间", now),
+    ])
     if details:
-        lines += ["", "**今日拦截明细（最近 %d 条）**" % len(details)]
-        for d in details:
-            target = "/".join(x for x in (d["port"], d["port_name"]) if x)
-            lines.append("- %s → %s · %s · %s · %s" % (
-                d["ip"], target, d["level"] or "未知等级",
-                d["attack_time"], d["reason"] or d["category"] or "端口探测"))
-    lines += ["", "生成时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S")]
-    md = "\n".join(lines) + "\n"
+        md += "\n\n**今日拦截明细（最近 %d 条）**\n\n" % len(details)
+        md += _md_table([
+            "时间", "IP", "目标端口", "等级", "原因"],
+            [(d["attack_time"], d["ip"],
+              "/".join(x for x in (d["port"], d["port_name"]) if x),
+              d["level"] or "未知等级",
+              d["reason"] or d["category"] or "端口探测") for d in details])
+    md += "\n\n---\n\n- [x] 已完成本地自然日统计\n- [ ] 建议复核高频攻击来源"
     timeline = [{
+        "time": d["attack_time"],
         "title": "%s → %s" % (d["ip"], "/".join(x for x in (d["port"], d["port_name"]) if x)),
-        "text": "%s · %s · %s" % (d["level"] or "未知等级", d["attack_time"],
-                                  d["reason"] or d["category"] or "端口探测"),
+        "text": "%s · %s" % (d["level"] or "未知等级", d["reason"] or d["category"] or "端口探测"),
+        "tone": "danger",
     } for d in details[:10]]
     return build_payload(
         "report", "📊 PortGuard 安全日报", "今日威胁态势汇总（本地自然日）",
-        level="active", markdown=md, timeline=timeline, pc=pc,
+        subtitle="本地自然日 · 00:00 至今",
+        summary="今日 %d 条事件 / %d 个攻击 IP / %d 个生效封禁" % (
+            stats["today_events"], stats["today_ips"], stats["active_bans"]),
+        level="active", tone="accent", pc=pc,
         metrics={
-            "events": {"label": "安全事件", "value": str(stats["today_events"])},
-            "ips": {"label": "攻击 IP", "value": str(stats["today_ips"])},
-            "bans": {"label": "生效封禁", "value": str(stats["active_bans"])},
-        })
+            "events": {"label": "安全事件", "value": str(stats["today_events"]), "tone": "accent"},
+            "ips": {"label": "攻击 IP", "value": str(stats["today_ips"]), "tone": "warning"},
+            "bans": {"label": "生效封禁", "value": str(stats["active_bans"]), "tone": "danger"},
+            "country": {"label": "高频地域", "value": stats["top_country"][:120]},
+            "port": {"label": "高频端口", "value": str(stats["top_port"])},
+        },
+        progress={"label": "攻击潮阈值进度",
+                  "status": "%d / %d 次" % (stats["today_events"], threshold),
+                  "percent": percent, "tone": "warning"},
+        timeline=timeline,
+        markdown=md,
+        footer="PortGuard · 每日安全日报",
+        actions=_actions(_copy_action("复制日报", md)),
+    )
 
 
 def send_daily_report(cfg=None, task=None):
