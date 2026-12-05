@@ -109,7 +109,8 @@ DEFAULT_CONFIG = {
         "live_card_interval_seconds": 60,
         "report_hour": 9,
         "wave_threshold": 8,
-        "wave_window_seconds": 60
+        "wave_window_seconds": 60,
+        "tasks": []
     },
     "feishu_bot": {
         "enabled": False,

@@ -8,6 +8,7 @@
 4. Base URL 做 SSRF 校验，默认拒绝私网/环回地址（可显式开启）。
 """
 import ipaddress
+import re
 import socket
 import threading
 import time
@@ -43,6 +44,111 @@ _EVENT_SWITCH = {
     "wave": "notify_wave",
 }
 
+# 推送任务：类型 -> 可选策略
+TASK_TYPES = ("realtime", "scheduled")
+TASK_STRATEGIES = (
+    "ban", "wave", "unban", "new_port", "c2", "ops", "cluster",
+    "report", "live_card",
+)
+_REALTIME_STRATEGIES = ("ban", "wave", "unban", "new_port", "c2", "ops", "cluster")
+_SCHEDULED_STRATEGIES = ("report", "live_card")
+_STRATEGY_LABELS = {
+    "ban": "封禁告警", "wave": "攻击潮聚合", "unban": "人工解封",
+    "new_port": "新增监听端口", "c2": "C2 失陷告警", "ops": "运维事件",
+    "cluster": "集群与策略变更", "report": "每日安全日报",
+    "live_card": "安全概览实时卡",
+}
+
+
+def _clamp_int(value, default, lo, hi):
+    try:
+        return max(lo, min(hi, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def normalize_tasks(raw, legacy=None):
+    """规范化推送任务列表。
+
+    - raw 为 list：按任务定义返回（允许空列表，表示不使用任务）；
+    - raw 缺失：按旧版事件开关生成等价任务，保证升级后行为不丢失。
+    """
+    if isinstance(raw, list):
+        tasks = []
+        for i, item in enumerate(raw):
+            if not isinstance(item, dict):
+                continue
+            ttype = str(item.get("type") or "realtime")
+            if ttype not in TASK_TYPES:
+                ttype = "realtime"
+            events = item.get("events")
+            if not isinstance(events, list):
+                events = [str(item.get("strategy") or "")]
+            events = [str(e) for e in events if str(e) in TASK_STRATEGIES]
+            if not events:
+                continue
+            # 任务类型与策略保持一致，避免定时策略落到实时分发里
+            allowed = _SCHEDULED_STRATEGIES if ttype == "scheduled" else _REALTIME_STRATEGIES
+            events = [e for e in events if e in allowed]
+            if not events:
+                continue
+            raw_id = str(item.get("id") or "")
+            safe_id = re.sub(r"[^A-Za-z0-9_-]", "", raw_id)[:64]
+            if not safe_id:
+                safe_id = "task_%d_%d" % (int(time.time()), i)
+            tasks.append({
+                "id": safe_id,
+                "name": str(item.get("name") or _STRATEGY_LABELS.get(events[0], "推送任务"))[:80],
+                "type": ttype,
+                "events": events,
+                "enabled": bool(item.get("enabled", True)),
+                "channel": str(item.get("channel") or "")[:80],
+                "hour": _clamp_int(item.get("hour", 9), 9, 0, 23),
+                "interval": _clamp_int(item.get("interval", 60), 60, 30, 86400),
+                "threshold": _clamp_int(item.get("threshold", 8), 8, 2, 1000),
+                "window": _clamp_int(item.get("window", 60), 60, 5, 86400),
+            })
+        return tasks
+
+    legacy = legacy if isinstance(legacy, dict) else {}
+    realtime = [e for e in _REALTIME_STRATEGIES if legacy.get(_EVENT_SWITCH[e])]
+    scheduled = []
+    if legacy.get("notify_report"):
+        scheduled.append("report")
+    if legacy.get("live_card_enabled"):
+        scheduled.append("live_card")
+    tasks = []
+    if realtime:
+        tasks.append({
+            "id": "legacy_realtime", "name": "实时安全事件（兼容旧配置）",
+            "type": "realtime", "events": realtime, "enabled": True, "channel": "",
+            "hour": 9, "interval": 60,
+            "threshold": _clamp_int(legacy.get("wave_threshold"), 8, 2, 1000),
+            "window": _clamp_int(legacy.get("wave_window_seconds"), 60, 5, 86400),
+        })
+    if scheduled:
+        tasks.append({
+            "id": "legacy_scheduled", "name": "周期汇总（兼容旧配置）",
+            "type": "scheduled", "events": scheduled, "enabled": True, "channel": "",
+            "hour": _clamp_int(legacy.get("report_hour"), 9, 0, 23),
+            "interval": _clamp_int(legacy.get("live_card_interval_seconds"), 60, 30, 86400),
+            "threshold": 8, "window": 60,
+        })
+    return tasks
+
+
+def _task_pc(pc, task):
+    """任务可覆盖默认频道，其余服务器配置共用全局设置。"""
+    merged = dict(pc)
+    channel = str((task or {}).get("channel") or "").strip()
+    if channel:
+        merged["channel"] = channel
+    return merged
+
+
+def _task_card_key(task):
+    return OVERVIEW_CARD_KEY + ":" + str((task or {}).get("id") or "default")
+
 
 # ---------------------------------------------------------------------------
 # 配置与 URL 校验
@@ -73,14 +179,17 @@ def get_poster_config(cfg=None):
         "report_hour": 9,
         "wave_threshold": 8,
         "wave_window_seconds": 60,
+        "tasks": [],
     }
     raw = cfg.get("poster_push") if isinstance(cfg, dict) else None
     if not isinstance(raw, dict):
+        defaults["tasks"] = normalize_tasks(None, defaults)
         return defaults
     result = dict(defaults)
     for key in defaults:
         if key in raw:
             result[key] = raw[key]
+    result["tasks"] = normalize_tasks(raw.get("tasks"), raw)
     return result
 
 
@@ -291,16 +400,37 @@ def _dispatch_async(payload, pc):
     return True
 
 
+def _send_event(event, title, body="", pc=None, **kwargs):
+    """按给定配置直接异步推送，不再做任务匹配（供定时任务与测试复用）。"""
+    pc = pc or get_poster_config()
+    payload = build_payload(event, title, body, pc=pc, **kwargs)
+    return _dispatch_async(payload, pc)
+
+
 def notify(event, title, body="", **kwargs):
-    """异步推送一个事件；配置未开启或该类事件被关闭时直接返回。"""
+    """异步推送一个事件。
+
+    若配置了推送任务，则分发给所有匹配该事件的启用中实时任务；
+    未配置任务时回退到旧版事件开关，保证升级前后行为一致。
+    """
     pc = get_poster_config(kwargs.pop("cfg", None))
     if not pc.get("enabled"):
         return False
+    tasks = [t for t in (pc.get("tasks") or [])
+             if t.get("enabled") and t.get("type") == "realtime" and event in t.get("events", [])]
+    if tasks:
+        dispatched = False
+        for task in tasks:
+            try:
+                if _send_event(event, title, body, pc=_task_pc(pc, task), **kwargs):
+                    dispatched = True
+            except Exception:
+                pass
+        return dispatched
     switch = _EVENT_SWITCH.get(event)
     if switch and not pc.get(switch):
         return False
-    payload = build_payload(event, title, body, pc=pc, **kwargs)
-    return _dispatch_async(payload, pc)
+    return _send_event(event, title, body, pc=pc, **kwargs)
 
 
 def test_connection(cfg=None):
@@ -347,9 +477,15 @@ def _record_ban(ip, cfg=None):
     now = time.time()
     with _RECENT_BANS_LOCK:
         _RECENT_BANS.append((now, str(ip)))
-        window = max(5, int(pc.get("wave_window_seconds") or 60))
+        wave_tasks = [t for t in (pc.get("tasks") or [])
+                      if t.get("enabled") and "wave" in t.get("events", [])]
+        if wave_tasks:
+            window = _clamp_int(wave_tasks[0].get("window"), 60, 5, 86400)
+            threshold = _clamp_int(wave_tasks[0].get("threshold"), 8, 2, 1000)
+        else:
+            window = max(5, int(pc.get("wave_window_seconds") or 60))
+            threshold = max(2, int(pc.get("wave_threshold") or 8))
         recent = [x for x in _RECENT_BANS if now - x[0] <= window]
-        threshold = max(2, int(pc.get("wave_threshold") or 8))
         global _LAST_WAVE_TS
         if len(recent) >= threshold and now - _LAST_WAVE_TS >= window:
             _LAST_WAVE_TS = now
@@ -414,14 +550,14 @@ def _natural_day_start():
 _REPORT_STATE_KEY = "daily_report_date"
 
 
-def get_report_sent_date():
+def get_report_sent_date(state_key=None):
     """读取持久化的日报发送日期（YYYY-MM-DD，本地时区）。"""
     conn = None
     try:
         conn = get_db()
         conn.execute("CREATE TABLE IF NOT EXISTS poster_state (key TEXT PRIMARY KEY, value TEXT)")
         row = conn.execute("SELECT value FROM poster_state WHERE key = ?",
-                           (_REPORT_STATE_KEY,)).fetchone()
+                           (state_key or _REPORT_STATE_KEY,)).fetchone()
         return str(row[0]) if row and row[0] else ""
     except Exception:
         return ""
@@ -433,17 +569,19 @@ def get_report_sent_date():
             pass
 
 
-def mark_report_sent(date_str):
+def mark_report_sent(date_str, state_key=None):
     """持久化记录日报发送日期，避免服务重启后当天重复推送。"""
-    global _LAST_REPORT_DATE
     conn = None
     try:
         conn = get_db()
         conn.execute("CREATE TABLE IF NOT EXISTS poster_state (key TEXT PRIMARY KEY, value TEXT)")
+        key = state_key or _REPORT_STATE_KEY
         conn.execute("INSERT OR REPLACE INTO poster_state (key, value) VALUES (?, ?)",
-                     (_REPORT_STATE_KEY, str(date_str)))
+                     (key, str(date_str)))
         conn.commit()
-        _LAST_REPORT_DATE = str(date_str)
+        if key == _REPORT_STATE_KEY:
+            global _LAST_REPORT_DATE
+            _LAST_REPORT_DATE = str(date_str)
         return True
     except Exception:
         return False
@@ -532,10 +670,14 @@ def collect_stats(include_details=False):
     return result
 
 
-def update_live_card(cfg=None):
+def update_live_card(cfg=None, task=None):
     """创建/静默刷新安全概览实时卡，默认不弹通知、不增加未读。"""
     pc = get_poster_config(cfg)
-    if not pc.get("enabled") or not pc.get("live_card_enabled"):
+    if task is not None:
+        pc = _task_pc(pc, task)
+    if not pc.get("enabled"):
+        return False
+    if task is None and not pc.get("live_card_enabled"):
         return False
     ok, err = validate_endpoint(pc.get("base_url"), pc.get("allow_private_endpoint"))
     if not ok or not str(pc.get("push_key") or "").strip():
@@ -551,15 +693,16 @@ def update_live_card(cfg=None):
             "port": {"label": "Top 端口", "value": stats["top_port"]},
         },
         timeline=[{"title": "更新于", "text": time.strftime("%Y-%m-%d %H:%M:%S")}],
-        card_key=OVERVIEW_CARD_KEY,
+        card_key=_task_card_key(task) if task is not None else OVERVIEW_CARD_KEY,
     )
     payload["notify"] = False
     payload["kind"] = "live_card"
     payload["card_mode"] = "monitor"
     payload["card_state"] = "live"
+    card_key = _task_card_key(task) if task is not None else OVERVIEW_CARD_KEY
     def _runner():
         try:
-            _build_client(pc).upsert_live_card(OVERVIEW_CARD_KEY, payload)
+            _build_client(pc).upsert_live_card(card_key, payload)
         except Exception:
             pass
     if not _SEMA.acquire(blocking=False):
@@ -568,8 +711,12 @@ def update_live_card(cfg=None):
     return True
 
 
-def send_daily_report(cfg=None):
+def send_daily_report(cfg=None, task=None):
     pc = get_poster_config(cfg)
+    if task is not None:
+        pc = _task_pc(pc, task)
+    if not pc.get("enabled"):
+        return False
     stats = collect_stats(include_details=True)
     lines = [
         "### PortGuard 安全日报", "",
@@ -595,8 +742,8 @@ def send_daily_report(cfg=None):
         "text": "%s · %s · %s" % (d["level"] or "未知等级", d["attack_time"],
                                   d["reason"] or d["category"] or "端口探测"),
     } for d in details[:10]]
-    return notify("report", "📊 PortGuard 安全日报", "今日威胁态势汇总（本地自然日）",
-                  level="active", markdown=md, timeline=timeline, cfg=cfg,
+    return _send_event("report", "📊 PortGuard 安全日报", "今日威胁态势汇总（本地自然日）",
+                  level="active", markdown=md, timeline=timeline, pc=pc,
                   metrics={
                       "events": {"label": "安全事件", "value": str(stats["today_events"])},
                       "ips": {"label": "攻击 IP", "value": str(stats["today_ips"])},
@@ -609,9 +756,18 @@ def _live_card_loop():
     while True:
         try:
             pc = get_poster_config()
-            interval = max(30, int(pc.get("live_card_interval_seconds") or 60))
-            if pc.get("enabled") and pc.get("live_card_enabled"):
-                update_live_card(pc)
+            tasks = [t for t in (pc.get("tasks") or [])
+                     if t.get("enabled") and t.get("type") == "scheduled"
+                     and "live_card" in t.get("events", [])]
+            if tasks:
+                interval = max(30, min(t.get("interval", 60) for t in tasks))
+                if pc.get("enabled"):
+                    for task in tasks:
+                        update_live_card(pc, task)
+            else:
+                interval = max(30, int(pc.get("live_card_interval_seconds") or 60))
+                if pc.get("enabled") and pc.get("live_card_enabled"):
+                    update_live_card(pc)
         except Exception:
             pass
         time.sleep(interval)
@@ -621,7 +777,20 @@ def _daily_report_loop():
     while True:
         try:
             pc = get_poster_config()
-            if should_send_daily_report(pc):
+            tasks = [t for t in (pc.get("tasks") or [])
+                     if t.get("enabled") and t.get("type") == "scheduled"
+                     and "report" in t.get("events", [])]
+            if tasks:
+                today = time.strftime("%Y-%m-%d")
+                check_pc = dict(pc)
+                check_pc["notify_report"] = True
+                for task in tasks:
+                    state_key = "daily_report_date:" + str(task.get("id") or "task")
+                    if should_send_daily_report(check_pc, hour=task.get("hour", 9),
+                                                sent_date=get_report_sent_date(state_key)):
+                        if send_daily_report(pc, task):
+                            mark_report_sent(today, state_key)
+            elif should_send_daily_report(pc):
                 today = time.strftime("%Y-%m-%d")
                 if send_daily_report(pc):
                     mark_report_sent(today)

@@ -260,6 +260,48 @@
             gap: 8px;
             flex-wrap: wrap;
         }
+        /* 子 Tab 栏：窄屏可横向拖动，避免右侧按钮被裁切 */
+        .settings-subtab-scroll {
+            max-width: 100%;
+            overflow-x: auto;
+            overflow-y: hidden;
+            -webkit-overflow-scrolling: touch;
+            scrollbar-width: thin;
+            scrollbar-color: var(--border) transparent;
+            flex-shrink: 1 !important;
+            white-space: nowrap;
+        }
+        .settings-subtab-scroll::-webkit-scrollbar { height: 4px; }
+        .settings-subtab-scroll::-webkit-scrollbar-thumb {
+            background: var(--border); border-radius: 99px;
+        }
+        .push-seg {
+            display: inline-flex;
+            background: var(--card-sec);
+            padding: 3px;
+            border-radius: 12px;
+            gap: 2px;
+            border: 1px solid var(--border-subtle);
+            max-width: 100%;
+            overflow-x: auto;
+        }
+        .push-seg-btn {
+            border: none;
+            background: none;
+            color: var(--text-sec);
+            padding: 6px 16px;
+            border-radius: 9px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: all 0.15s ease;
+        }
+        .push-seg-btn.active {
+            background: var(--card);
+            color: var(--text);
+            box-shadow: 0 2px 6px rgba(0,0,0,0.25);
+        }
         @media (max-width: 768px) {
             .analytics-subtab-bar {
                 flex-direction: column;
@@ -1449,7 +1491,7 @@
     <div id="tab-settings" style="display: none;">
         <!-- 顶部子页切换吸顶工具栏 (防御响应 / IP过滤 / 通知推送 / 配置备份) -->
         <div class="sticky-toolbar" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-            <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 99px; padding: 2px; display: inline-flex; gap: 2px; width: fit-content; flex-shrink: 0;">
+            <div class="settings-subtab-scroll" style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 99px; padding: 2px; display: inline-flex; gap: 2px;">
                 <button class="pill-btn accent" id="btn-settings-tab-response" onclick="switchSettingsSubTab('response', this)" style="padding: 4px 14px; font-size: 11px; border-radius: 99px; font-weight: 700;">⚙️ 防御与响应参数</button>
                 <button class="pill-btn" id="btn-settings-tab-hidden" onclick="switchSettingsSubTab('hidden', this)" style="padding: 4px 14px; font-size: 11px; border-radius: 99px; font-weight: 700; background: transparent;">🚫 IP 过滤与隐藏</button>
                 <button class="pill-btn" id="btn-settings-tab-push" onclick="switchSettingsSubTab('push', this)" style="padding: 4px 14px; font-size: 11px; border-radius: 99px; font-weight: 700; background: transparent;">📡 通知推送</button>
@@ -1795,9 +1837,12 @@
 
             <!-- SubTab 4: 通知推送（飞书机器人 + Poster 富文本推送） -->
             <div id="settings-pane-push" style="display: none; padding: 18px; flex-direction: column; gap: 14px;">
-                <div style="font-size: 11px; color: var(--text-sec); line-height: 1.5;">
-                    集中管理飞书机器人与 Poster 富文本推送通道；Poster 按策略类型分为实时推送（突发事件）与定时推送（周期汇总）。
+                <div class="push-seg" id="push-channel-segments">
+                    <button class="push-seg-btn active" id="push-seg-feishu" onclick="switchPushChannel('feishu')">📢 飞书机器人</button>
+                    <button class="push-seg-btn" id="push-seg-poster" onclick="switchPushChannel('poster')">📮 Poster 推送</button>
                 </div>
+
+                <div id="push-pane-feishu" style="display: flex; flex-direction: column; gap: 14px;">
                 <!-- 0.9 飞书机器人实时通知与业务端口智能纳管 (Feishu Bot & WebSocket Long Connection) -->
                 <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 12px; padding: 16px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
@@ -1884,101 +1929,54 @@
                         </div>
                     </div>
                 </div>
+                </div>
 
-                <!-- 0.10 Poster 富文本推送中心 (poster.push.v1) -->
-                <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 12px; padding: 16px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
-                        <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 220px;">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <span style="font-weight: 700; font-size: 14px; color: var(--text);">📮 Poster 富文本推送</span>
-                                <span class="tag" id="poster-status-badge" style="background: rgba(142, 142, 147, 0.15); color: var(--text-sec); font-weight: 700;">未启用</span>
+                <div id="push-pane-poster" style="display: none; flex-direction: column; gap: 14px;">
+                    <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 12px; padding: 16px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                            <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 220px;">
+                                <div style="display: flex; align-items: center; gap: 8px;">
+                                    <span style="font-weight: 700; font-size: 14px; color: var(--text);">📮 Poster 富文本推送</span>
+                                    <span class="tag" id="poster-status-badge" style="background: rgba(142, 142, 147, 0.15); color: var(--text-sec); font-weight: 700;">未启用</span>
+                                </div>
+                                <span style="font-size: 11px; color: var(--text-sec); line-height: 1.5;">
+                                    服务器地址与密钥在弹窗中单独配置；下方以任务列表管理推送策略，实时事件立即推送，周期任务按时汇总。
+                                </span>
                             </div>
-                            <span style="font-size: 11px; color: var(--text-sec); line-height: 1.5;">
-                                将安全事件推送到你自托管的 Poster 服务，按策略类型分为<b>实时推送</b>（封禁/攻击潮/C2 等突发事件即时通知）与<b>定时推送</b>（每日安全日报、静默实时卡）。使用标准 <code>poster.push.v1</code> 协议，仅依赖 Python 标准库。
-                            </span>
+                            <label style="font-size: 12px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                                <input type="checkbox" id="poster-enabled-toggle" onchange="togglePosterUI()" style="transform: scale(1.2); cursor: pointer;">
+                                <span>启用 Poster 推送</span>
+                            </label>
                         </div>
-                        <label style="font-size: 12px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                            <input type="checkbox" id="poster-enabled-toggle" onchange="togglePosterUI()" style="transform: scale(1.2); cursor: pointer;">
-                            <span>启用 Poster 推送</span>
-                        </label>
+                        <div style="display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap;">
+                            <button type="button" class="pill-btn accent" onclick="openPosterServerModal()" style="font-size: 11px; font-weight: 700; padding: 6px 14px;">⚙️ 配置推送服务器</button>
+                            <button type="button" class="pill-btn" onclick="testPosterNotification()" style="font-size: 11px; font-weight: 700; padding: 6px 14px;">🧪 测试发送</button>
+                        </div>
                     </div>
 
-                    <div style="background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px; margin-bottom: 14px;">
-                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 12px;">
+                    <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-bottom: 1px solid var(--border-subtle);">
                             <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🌐 Poster 服务地址</label>
-                                <input type="text" id="poster-base-url-input" class="input-field" placeholder="https://poster.example.com 或 http://127.0.0.1:8095" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
-                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">💡 公网域名默认放行；本机/内网地址需勾选下方「允许私网地址」。</div>
+                                <div style="font-weight: 700; font-size: 13px; color: var(--text);">📋 推送任务 <span id="poster-tasks-count" style="color: var(--accent);">0</span></div>
+                                <div style="font-size: 11px; color: var(--text-sec); margin-top: 2px;">按推送类型与策略逐条添加，可对单条任务编辑、启停或删除。</div>
                             </div>
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🔑 Push Key</label>
-                                <input type="password" id="poster-push-key-input" class="input-field" placeholder="pst_xxxxxxxx...（保持 ****** 表示不修改）" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
-                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">💡 来自 Poster App「添加服务器」生成的独立推送密钥，仅在 config.json 中以 0600 保存。</div>
-                            </div>
-                            <div>
-                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">📁 默认频道</label>
-                                <input type="text" id="poster-channel-input" class="input-field" placeholder="portguard" value="portguard" style="width: 100%; font-size: 12px; padding: 8px 10px;">
-                            </div>
+                            <button type="button" class="pill-btn primary" onclick="openPosterTaskModal()" style="font-size: 11px; font-weight: 700; padding: 6px 14px;">➕ 添加任务</button>
                         </div>
-
-                        <!-- 连接安全选项 -->
-                        <div style="margin-bottom: 14px; padding: 10px 12px; background: var(--card-sec); border-radius: 8px; border: 1px solid var(--border-subtle);">
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-allow-private-toggle" style="accent-color: var(--warning);"><span>⚠️ 允许私网/环回 Poster 地址（仅可信内网）</span></label>
-                        </div>
-
-                        <!-- 类型一：实时推送（突发事件即时通知） -->
-                        <div style="margin-bottom: 14px; padding: 12px 14px; background: var(--card-sec); border-radius: 10px; border: 1px solid var(--border);">
-                            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
-                                <span class="tag" style="background: rgba(255, 69, 58, 0.15); color: var(--danger, #ff453a); font-weight: 700;">⚡ 实时推送</span>
-                                <span style="font-weight: 700; font-size: 13px; color: var(--text);">突发事件即时通知</span>
-                            </div>
-                            <div style="font-size: 11px; color: var(--text-sec); margin-bottom: 12px; line-height: 1.5;">检测到攻击、封禁或策略变更时立即推送，不等待周期。适用于需要第一时间响应的安全事件。</div>
-                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px;">
-                                <div>
-                                    <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">攻击潮阈值（次）</label>
-                                    <input type="number" id="poster-wave-threshold-input" class="input-field" min="2" max="1000" value="8" style="width: 100%; padding: 8px 10px;">
-                                </div>
-                                <div>
-                                    <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">攻击潮窗口（秒）</label>
-                                    <input type="number" id="poster-wave-window-input" class="input-field" min="5" max="86400" value="60" style="width: 100%; padding: 8px 10px;">
-                                </div>
-                            </div>
-                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px;">
-                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-ban-toggle" checked style="accent-color: var(--accent);"><span>封禁告警 + 攻击潮聚合</span></label>
-                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-unban-toggle" style="accent-color: var(--accent);"><span>人工解封</span></label>
-                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-port-toggle" checked style="accent-color: var(--accent);"><span>新增监听端口</span></label>
-                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-c2-toggle" checked style="accent-color: var(--accent);"><span>C2 失陷告警</span></label>
-                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-ops-toggle" checked style="accent-color: var(--accent);"><span>运维与系统事件</span></label>
-                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-cluster-toggle" checked style="accent-color: var(--accent);"><span>集群与策略变更</span></label>
-                            </div>
-                        </div>
-
-                        <!-- 类型二：定时推送（周期汇总，静默不打扰） -->
-                        <div style="margin-bottom: 14px; padding: 12px 14px; background: var(--card-sec); border-radius: 10px; border: 1px solid var(--border);">
-                            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
-                                <span class="tag" style="background: rgba(90, 200, 250, 0.15); color: var(--accent); font-weight: 700;">🕒 定时推送</span>
-                                <span style="font-weight: 700; font-size: 13px; color: var(--text);">周期汇总与静默看板</span>
-                            </div>
-                            <div style="font-size: 11px; color: var(--text-sec); margin-bottom: 12px; line-height: 1.5;">按设定周期汇总推送，实时卡静默刷新不产生未读打扰。适用于日常态势查看与复盘。</div>
-                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px;">
-                                <div>
-                                    <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">日报发送小时 (0-23)</label>
-                                    <input type="number" id="poster-report-hour-input" class="input-field" min="0" max="23" value="9" style="width: 100%; padding: 8px 10px;">
-                                </div>
-                                <div>
-                                    <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">实时卡刷新（秒）</label>
-                                    <input type="number" id="poster-card-interval-input" class="input-field" min="30" max="86400" value="60" style="width: 100%; padding: 8px 10px;">
-                                </div>
-                            </div>
-                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px;">
-                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-report-toggle" checked style="accent-color: var(--accent);"><span>每日安全日报（每天定时发送）</span></label>
-                                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-live-card-toggle" style="accent-color: var(--accent);"><span>安全概览实时卡（静默刷新）</span></label>
-                            </div>
-                        </div>
-
-                        <div style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap;">
-                            <button type="button" class="pill-btn" onclick="testPosterNotification()" id="btn-test-poster" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer; border-color: var(--accent); color: var(--accent);">🧪 测试发送</button>
-                            <button type="button" class="pill-btn primary" onclick="savePosterSettingsOnly()" id="btn-save-poster" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer;">💾 保存 Poster 配置</button>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>任务名称</th>
+                                        <th>推送类型</th>
+                                        <th>推送策略</th>
+                                        <th>状态</th>
+                                        <th>操作</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="poster-tasks-tbody">
+                                    <tr><td colspan="5" style="text-align: center; color: var(--text-sec); padding: 24px;">正在加载推送任务...</td></tr>
+                                </tbody>
+                            </table>
                         </div>
                     </div>
                 </div>
@@ -2094,6 +2092,85 @@
 </div>
 
 
+
+<!-- Modal: Poster 服务器配置 -->
+<div class="modal-overlay" id="modal-poster-server">
+    <div class="modal-sheet" style="max-width: 520px;">
+        <h3 style="font-size: 16px; font-weight: 700; margin-bottom: 6px;">⚙️ Poster 推送服务器配置</h3>
+        <p style="font-size: 11px; color: var(--text-sec); margin-bottom: 16px; line-height: 1.5;">地址与密钥保存在 config.json（0600），配置导出自动脱敏。</p>
+        <div class="form-group">
+            <label class="form-label">🌐 服务地址</label>
+            <input type="text" class="form-control" id="poster-server-url-input" placeholder="https://poster.example.com">
+        </div>
+        <div class="form-group">
+            <label class="form-label">🔑 Push Key</label>
+            <input type="password" class="form-control" id="poster-server-key-input" placeholder="pst_...（保持 ****** 表示不修改）">
+        </div>
+        <div class="form-group">
+            <label class="form-label">📁 默认频道</label>
+            <input type="text" class="form-control" id="poster-server-channel-input" value="portguard">
+        </div>
+        <div class="form-group" style="padding: 8px 10px; background: var(--card-sec); border-radius: 8px;">
+            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer;">
+                <input type="checkbox" id="poster-server-private-toggle" style="accent-color: var(--warning);">
+                <span>⚠️ 允许私网/环回地址（仅可信内网）</span>
+            </label>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 16px;">
+            <button type="button" class="pill-btn" onclick="closePosterModal('modal-poster-server')">取消</button>
+            <button type="button" class="pill-btn" onclick="testPosterNotification()">🧪 测试发送</button>
+            <button type="button" class="pill-btn primary" onclick="savePosterServerConfig()">💾 保存服务器配置</button>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Poster 推送任务 -->
+<div class="modal-overlay" id="modal-poster-task">
+    <div class="modal-sheet" style="max-width: 560px;">
+        <h3 style="font-size: 16px; font-weight: 700; margin-bottom: 14px;">➕ 添加 / 编辑推送任务</h3>
+        <input type="hidden" id="poster-task-id-input">
+        <div class="form-group">
+            <label class="form-label">任务名称</label>
+            <input type="text" class="form-control" id="poster-task-name-input" placeholder="例如：高危封禁实时告警">
+        </div>
+        <div class="form-group">
+            <label class="form-label">推送类型</label>
+            <select class="form-control" id="poster-task-type-select" onchange="togglePosterTaskStrategyFields()">
+                <option value="realtime">⚡ 实时推送 — 突发事件立即通知</option>
+                <option value="scheduled">🕒 定时推送 — 周期汇总 / 静默看板</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label class="form-label">推送策略（可多选）</label>
+            <div id="poster-task-strategies-realtime" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-ban" style="accent-color:var(--accent);">封禁告警</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-wave" style="accent-color:var(--accent);">攻击潮聚合</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-unban" style="accent-color:var(--accent);">人工解封</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-new_port" style="accent-color:var(--accent);">新增监听端口</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-c2" style="accent-color:var(--accent);">C2 失陷告警</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-ops" style="accent-color:var(--accent);">运维事件</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-cluster" style="accent-color:var(--accent);">集群与策略变更</label>
+            </div>
+            <div id="poster-task-strategies-scheduled" style="display: none; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-report" style="accent-color:var(--accent);">每日安全日报</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_card" style="accent-color:var(--accent);">安全概览实时卡</label>
+            </div>
+        </div>
+        <div id="poster-task-params" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
+            <div><label class="form-label" style="font-size:11px;">日报发送小时 (0-23)</label><input type="number" class="form-control" id="poster-task-hour-input" min="0" max="23" value="9"></div>
+            <div><label class="form-label" style="font-size:11px;">实时卡刷新（秒）</label><input type="number" class="form-control" id="poster-task-interval-input" min="30" max="86400" value="60"></div>
+            <div><label class="form-label" style="font-size:11px;">攻击潮阈值（次）</label><input type="number" class="form-control" id="poster-task-threshold-input" min="2" max="1000" value="8"></div>
+            <div><label class="form-label" style="font-size:11px;">攻击潮窗口（秒）</label><input type="number" class="form-control" id="poster-task-window-input" min="5" max="86400" value="60"></div>
+        </div>
+        <div class="form-group" style="margin-top: 12px;">
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-enabled-toggle" checked style="accent-color:var(--accent);">启用此任务</label>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 16px;">
+            <button type="button" class="pill-btn" onclick="closePosterModal('modal-poster-task')">取消</button>
+            <button type="button" class="pill-btn primary" onclick="savePosterTask()">💾 保存任务</button>
+        </div>
+    </div>
+</div>
 
 <!-- Modal: 安全登录认证 -->
 <div class="modal-overlay" id="auth-modal" style="z-index: 99999 !important; backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); background: rgba(0, 0, 0, 0.78);">
@@ -6754,28 +6831,53 @@
         }
     }
 
+    const POSTER_STRATEGY_LABELS = {
+        ban: '封禁告警', wave: '攻击潮聚合', unban: '人工解封',
+        new_port: '新增监听端口', c2: 'C2 失陷告警', ops: '运维事件',
+        cluster: '集群与策略变更', report: '每日安全日报', live_card: '安全概览实时卡'
+    };
+    const POSTER_REALTIME = ['ban', 'wave', 'unban', 'new_port', 'c2', 'ops', 'cluster'];
+    const POSTER_SCHEDULED = ['report', 'live_card'];
+    let posterTasks = [];
+    let posterLegacy = { report_hour: 9, live_card_interval_seconds: 60, wave_threshold: 8, wave_window_seconds: 60 };
+
+    function escHtml(v) {
+        return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function posterNum(v, d, lo, hi) {
+        const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, Math.round(n))) : d;
+    }
+    function openPosterModal(id) { const el = document.getElementById(id); if (el) el.style.display = 'flex'; }
+    function closePosterModal(id) { const el = document.getElementById(id); if (el) el.style.display = 'none'; }
+
+    function switchPushChannel(ch) {
+        const isPoster = ch === 'poster';
+        const feishu = document.getElementById('push-pane-feishu');
+        const poster = document.getElementById('push-pane-poster');
+        if (feishu) feishu.style.display = isPoster ? 'none' : 'flex';
+        if (poster) poster.style.display = isPoster ? 'flex' : 'none';
+        for (const [key, id] of [['feishu','push-seg-feishu'], ['poster','push-seg-poster']]) {
+            const btn = document.getElementById(id);
+            if (!btn) continue;
+            if ((key === 'poster') === isPoster) btn.classList.add('active');
+            else btn.classList.remove('active');
+        }
+    }
+
     function readPosterForm() {
         const val = (id) => document.getElementById(id)?.value.trim() || '';
         const chk = (id) => !!document.getElementById(id)?.checked;
         return {
             enabled: chk('poster-enabled-toggle'),
-            base_url: val('poster-base-url-input'),
-            push_key: val('poster-push-key-input'),
-            channel: val('poster-channel-input') || 'portguard',
-            allow_private_endpoint: chk('poster-allow-private-toggle'),
-            notify_ban: chk('poster-notify-ban-toggle'),
-            notify_unban: chk('poster-notify-unban-toggle'),
-            notify_new_port: chk('poster-notify-port-toggle'),
-            notify_c2: chk('poster-notify-c2-toggle'),
-            notify_ops: chk('poster-notify-ops-toggle'),
-            notify_cluster: chk('poster-notify-cluster-toggle'),
-            notify_report: chk('poster-notify-report-toggle'),
-            notify_wave: chk('poster-notify-ban-toggle'),
-            live_card_enabled: chk('poster-live-card-toggle'),
-            live_card_interval_seconds: Number(document.getElementById('poster-card-interval-input')?.value || 60),
-            report_hour: Number(document.getElementById('poster-report-hour-input')?.value || 9),
-            wave_threshold: Number(document.getElementById('poster-wave-threshold-input')?.value || 8),
-            wave_window_seconds: Number(document.getElementById('poster-wave-window-input')?.value || 60)
+            base_url: val('poster-server-url-input'),
+            push_key: val('poster-server-key-input'),
+            channel: val('poster-server-channel-input') || 'portguard',
+            allow_private_endpoint: chk('poster-server-private-toggle'),
+            report_hour: posterLegacy.report_hour,
+            live_card_interval_seconds: posterLegacy.live_card_interval_seconds,
+            wave_threshold: posterLegacy.wave_threshold,
+            wave_window_seconds: posterLegacy.wave_window_seconds,
+            tasks: posterTasks
         };
     }
 
@@ -6784,22 +6886,39 @@
         const setVal = (id, v) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = v ?? ''; };
         const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
         setChk('poster-enabled-toggle', pp.enabled);
-        setVal('poster-base-url-input', pp.base_url);
-        setVal('poster-push-key-input', pp.push_key);
-        setVal('poster-channel-input', pp.channel || 'portguard');
-        setChk('poster-allow-private-toggle', pp.allow_private_endpoint);
-        setChk('poster-notify-ban-toggle', pp.notify_ban !== false);
-        setChk('poster-notify-unban-toggle', pp.notify_unban);
-        setChk('poster-notify-port-toggle', pp.notify_new_port !== false);
-        setChk('poster-notify-c2-toggle', pp.notify_c2 !== false);
-        setChk('poster-notify-ops-toggle', pp.notify_ops !== false);
-        setChk('poster-notify-cluster-toggle', pp.notify_cluster !== false);
-        setChk('poster-notify-report-toggle', pp.notify_report !== false);
-        setChk('poster-live-card-toggle', pp.live_card_enabled);
-        setVal('poster-card-interval-input', pp.live_card_interval_seconds || 60);
-        setVal('poster-report-hour-input', pp.report_hour ?? 9);
-        setVal('poster-wave-threshold-input', pp.wave_threshold || 8);
-        setVal('poster-wave-window-input', pp.wave_window_seconds || 60);
+        setVal('poster-server-url-input', pp.base_url);
+        setVal('poster-server-key-input', pp.push_key);
+        setVal('poster-server-channel-input', pp.channel || 'portguard');
+        setChk('poster-server-private-toggle', pp.allow_private_endpoint);
+        posterLegacy.report_hour = posterNum(pp.report_hour, 9, 0, 23);
+        posterLegacy.live_card_interval_seconds = posterNum(pp.live_card_interval_seconds, 60, 30, 86400);
+        posterLegacy.wave_threshold = posterNum(pp.wave_threshold, 8, 2, 1000);
+        posterLegacy.wave_window_seconds = posterNum(pp.wave_window_seconds, 60, 5, 86400);
+
+        let raw = Array.isArray(pp.tasks) ? pp.tasks : null;
+        if (!raw) {
+            // 旧配置迁移：把原有事件开关映射成等价任务
+            raw = [];
+            const realtime = POSTER_REALTIME.filter(k => pp['notify_' + k]);
+            if (realtime.length) raw.push({id:'legacy_realtime',name:'实时安全事件（兼容旧配置）',type:'realtime',events:realtime,enabled:true});
+            const scheduled = [];
+            if (pp.notify_report) scheduled.push('report');
+            if (pp.live_card_enabled) scheduled.push('live_card');
+            if (scheduled.length) raw.push({id:'legacy_scheduled',name:'周期汇总（兼容旧配置）',type:'scheduled',events:scheduled,enabled:true});
+        }
+        posterTasks = raw.filter(t => t && typeof t === 'object').map((t, i) => ({
+            id: String(t.id || ('task_' + Date.now() + '_' + i)).replace(/[^A-Za-z0-9_-]/g, ''),
+            name: String(t.name || '推送任务'),
+            type: t.type === 'scheduled' ? 'scheduled' : 'realtime',
+            events: (Array.isArray(t.events) ? t.events : []).filter(e => POSTER_STRATEGY_LABELS[e]),
+            enabled: t.enabled !== false,
+            channel: String(t.channel || ''),
+            hour: posterNum(t.hour, posterLegacy.report_hour, 0, 23),
+            interval: posterNum(t.interval, posterLegacy.live_card_interval_seconds, 30, 86400),
+            threshold: posterNum(t.threshold, posterLegacy.wave_threshold, 2, 1000),
+            window: posterNum(t.window, posterLegacy.wave_window_seconds, 5, 86400)
+        }));
+        renderPosterTasksTable();
         togglePosterUI();
     }
 
@@ -6814,16 +6933,130 @@
         }
     }
 
-    async function savePosterSettingsOnly() {
-        const btn = document.getElementById('btn-save-poster');
+    function renderPosterTasksTable() {
+        const tbody = document.getElementById('poster-tasks-tbody');
+        const count = document.getElementById('poster-tasks-count');
+        if (count) count.textContent = posterTasks.length;
+        if (!tbody) return;
+        if (!posterTasks.length) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-sec);padding:24px;">暂无推送任务，点击「➕ 添加任务」创建第一条策略</td></tr>';
+            return;
+        }
+        tbody.innerHTML = posterTasks.map(t => {
+            const typeLabel = t.type === 'scheduled' ? '🕒 定时推送' : '⚡ 实时推送';
+            const typeTag = t.type === 'scheduled'
+                ? '<span class="tag" style="background:rgba(90,200,250,.15);color:var(--accent);">' + typeLabel + '</span>'
+                : '<span class="tag" style="background:rgba(255,69,58,.15);color:#ff453a;">' + typeLabel + '</span>';
+            const strategies = (t.events || []).map(e => escHtml(POSTER_STRATEGY_LABELS[e] || e)).join('、') || '-';
+            const status = t.enabled ? '<span class="tag success">启用</span>' : '<span class="tag">停用</span>';
+            const id = String(t.id || '').replace(/[^A-Za-z0-9_-]/g, '');
+            return '<tr>' +
+                '<td style="font-weight:600;">' + escHtml(t.name) + '</td>' +
+                '<td>' + typeTag + '</td>' +
+                '<td style="font-size:11px;color:var(--text-sec);">' + strategies + '</td>' +
+                '<td>' + status + '</td>' +
+                '<td style="white-space:nowrap;">' +
+                    '<button class="pill-btn" style="padding:3px 8px;font-size:11px;" onclick="openPosterTaskModal(\'' + id + '\')">✏️ 编辑</button> ' +
+                    '<button class="pill-btn" style="padding:3px 8px;font-size:11px;" onclick="togglePosterTask(\'' + id + '\')">' + (t.enabled ? '⏸️ 停用' : '▶️ 启用') + '</button> ' +
+                    '<button class="pill-btn danger" style="padding:3px 8px;font-size:11px;" onclick="deletePosterTask(\'' + id + '\')">🗑️</button>' +
+                '</td></tr>';
+        }).join('');
+    }
+
+    function togglePosterTaskStrategyFields() {
+        const type = document.getElementById('poster-task-type-select')?.value || 'realtime';
+        const rt = document.getElementById('poster-task-strategies-realtime');
+        const sc = document.getElementById('poster-task-strategies-scheduled');
+        if (rt) rt.style.display = type === 'realtime' ? 'grid' : 'none';
+        if (sc) sc.style.display = type === 'scheduled' ? 'grid' : 'none';
+    }
+
+    function openPosterTaskModal(id) {
+        const task = id ? posterTasks.find(t => t.id === id) : null;
+        const setVal = (id2, v) => { const el = document.getElementById(id2); if (el) el.value = v ?? ''; };
+        const setChk = (id2, v) => { const el = document.getElementById(id2); if (el) el.checked = !!v; };
+        setVal('poster-task-id-input', task ? task.id : '');
+        setVal('poster-task-name-input', task ? task.name : '');
+        setVal('poster-task-type-select', task ? task.type : 'realtime');
+        setVal('poster-task-hour-input', task ? task.hour : posterLegacy.report_hour);
+        setVal('poster-task-interval-input', task ? task.interval : posterLegacy.live_card_interval_seconds);
+        setVal('poster-task-threshold-input', task ? task.threshold : posterLegacy.wave_threshold);
+        setVal('poster-task-window-input', task ? task.window : posterLegacy.wave_window_seconds);
+        setChk('poster-task-enabled-toggle', task ? task.enabled : true);
+        for (const key of POSTER_REALTIME.concat(POSTER_SCHEDULED)) {
+            setChk('poster-task-strategy-' + key, !!(task && (task.events || []).indexOf(key) >= 0));
+        }
+        togglePosterTaskStrategyFields();
+        openPosterModal('modal-poster-task');
+    }
+
+    function savePosterTask() {
+        const val = (id) => document.getElementById(id)?.value.trim() || '';
+        const chk = (id) => !!document.getElementById(id)?.checked;
+        const type = val('poster-task-type-select') === 'scheduled' ? 'scheduled' : 'realtime';
+        const pool = type === 'scheduled' ? POSTER_SCHEDULED : POSTER_REALTIME;
+        const events = pool.filter(k => chk('poster-task-strategy-' + k));
+        if (!events.length) { showToast('请至少选择一项推送策略', '⚠️'); return; }
+        const id = val('poster-task-id-input') || ('task_' + Date.now());
+        const task = {
+            id: id,
+            name: val('poster-task-name-input') || POSTER_STRATEGY_LABELS[events[0]],
+            type: type,
+            events: events,
+            enabled: chk('poster-task-enabled-toggle'),
+            channel: '',
+            hour: posterNum(val('poster-task-hour-input'), 9, 0, 23),
+            interval: posterNum(val('poster-task-interval-input'), 60, 30, 86400),
+            threshold: posterNum(val('poster-task-threshold-input'), 8, 2, 1000),
+            window: posterNum(val('poster-task-window-input'), 60, 5, 86400)
+        };
+        const idx = posterTasks.findIndex(t => t.id === id);
+        if (idx >= 0) posterTasks[idx] = task; else posterTasks.push(task);
+        renderPosterTasksTable();
+        closePosterModal('modal-poster-task');
+        persistPosterTasks();
+    }
+
+    function togglePosterTask(id) {
+        const t = posterTasks.find(x => x.id === id);
+        if (!t) return;
+        t.enabled = !t.enabled;
+        renderPosterTasksTable();
+        persistPosterTasks();
+    }
+
+    async function deletePosterTask(id) {
+        if (!(await auiConfirm('确定删除这条推送任务吗？'))) return;
+        posterTasks = posterTasks.filter(t => t.id !== id);
+        renderPosterTasksTable();
+        persistPosterTasks();
+    }
+
+    async function persistPosterTasks() {
+        const pp = readPosterForm();
+        try {
+            const res = await fetch('/api/settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ poster_push: pp })
+            });
+            const data = await res.json();
+            showToast(data.success ? (data.msg || '推送任务已保存') : (data.msg || '保存失败'), data.success ? '🎉' : '⚠️');
+        } catch (e) {
+            showToast('保存异常: ' + e, '⚠️');
+        }
+    }
+
+    function openPosterServerModal() { openPosterModal('modal-poster-server'); }
+
+    async function savePosterServerConfig() {
         const pp = readPosterForm();
         if (pp.enabled && !pp.base_url) {
             showToast('已启用 Poster 推送，请先填写服务地址', '⚠️');
-            document.getElementById('poster-base-url-input')?.focus();
+            document.getElementById('poster-server-url-input')?.focus();
             return;
         }
         try {
-            if (btn) { btn.disabled = true; btn.innerText = '⏳ 正在保存...'; }
             const res = await fetch('/api/settings', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -6831,28 +7064,27 @@
             });
             const data = await res.json();
             if (data.success) {
-                showToast(data.msg || 'Poster 配置已保存', '🎉');
+                showToast(data.msg || 'Poster 服务器配置已保存', '🎉');
+                closePosterModal('modal-poster-server');
                 loadSystemSettings();
             } else {
                 showToast(data.msg || '保存失败', '⚠️');
             }
         } catch (e) {
             showToast('保存异常: ' + e, '⚠️');
-        } finally {
-            if (btn) { btn.disabled = false; btn.innerText = '💾 保存 Poster 配置'; }
         }
     }
 
+    function savePosterSettingsOnly() { return savePosterServerConfig(); }
+
     async function testPosterNotification() {
-        const btn = document.getElementById('btn-test-poster');
         const pp = readPosterForm();
         if (!pp.base_url) {
-            showToast('请先填写 Poster 服务地址', '⚠️');
-            document.getElementById('poster-base-url-input')?.focus();
+            showToast('请先配置 Poster 服务地址', '⚠️');
+            document.getElementById('poster-server-url-input')?.focus();
             return;
         }
         try {
-            if (btn) { btn.disabled = true; btn.innerText = '⏳ 发送中...'; }
             const res = await fetch('/api/settings/poster/test', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -6862,8 +7094,6 @@
             showToast(data.success ? (data.msg || '测试消息已送达 Poster') : ('测试失败: ' + (data.msg || '未知错误')), data.success ? '🎉' : '⚠️');
         } catch (e) {
             showToast('测试异常: ' + e, '⚠️');
-        } finally {
-            if (btn) { btn.disabled = false; btn.innerText = '🧪 测试发送'; }
         }
     }
 

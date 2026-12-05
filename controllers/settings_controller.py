@@ -281,6 +281,12 @@ def handle_settings_post(req, parsed, req_data):
                     "notify_report", "notify_wave"):
             if key in incoming_pp:
                 pp_dict[key] = incoming_pp[key]
+        if "tasks" in incoming_pp and isinstance(incoming_pp["tasks"], list):
+            try:
+                from core.poster_notify import normalize_tasks
+                pp_dict["tasks"] = normalize_tasks(incoming_pp["tasks"])
+            except Exception:
+                pp_dict["tasks"] = []
         # Push Key 为脱敏掩码时保留旧值
         incoming_key = str(pp_dict.get("push_key") or "").strip()
         if incoming_key and all(ch == "*" for ch in incoming_key):

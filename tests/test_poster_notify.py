@@ -220,5 +220,67 @@ class PosterDailyReportTests(_TempDBMixin, unittest.TestCase):
         self.assertNotIn("pst_secret_xyz", text)
 
 
+class PosterTaskTests(unittest.TestCase):
+
+    def _pc(self, tasks, enabled=True):
+        return {"enabled": enabled, "base_url": "https://poster.example.com",
+                "push_key": "pst_key", "channel": "portguard", "tasks": tasks}
+
+    def test_tasks_dispatch_to_every_matching_task(self):
+        tasks = [
+            {"id": "t1", "name": "封禁告警A", "type": "realtime", "events": ["ban"], "enabled": True, "channel": "a"},
+            {"id": "t2", "name": "封禁告警B", "type": "realtime", "events": ["ban", "c2"], "enabled": True, "channel": "b"},
+            {"id": "t3", "name": "日报任务", "type": "scheduled", "events": ["report"], "enabled": True},
+        ]
+        channels = []
+        def _capture(payload, pc):
+            channels.append(payload.get("channel"))
+            return True
+        with patch.object(pn, "get_poster_config", return_value=self._pc(tasks)), \
+             patch.object(pn, "_dispatch_async", side_effect=_capture):
+            result = pn.notify("ban", "测试封禁")
+        self.assertTrue(result)
+        self.assertEqual(channels, ["a", "b"])
+
+    def test_disabled_task_is_skipped(self):
+        tasks = [{"id": "t1", "name": "停用", "type": "realtime", "events": ["ban"], "enabled": False}]
+        with patch.object(pn, "get_poster_config", return_value=self._pc(tasks)), \
+             patch.object(pn, "_dispatch_async", return_value=True) as disp:
+            self.assertFalse(pn.notify("ban", "测试封禁"))
+        self.assertFalse(disp.called)
+
+    def test_normalize_tasks_filters_and_sanitizes(self):
+        tasks = pn.normalize_tasks([
+            {"id": "bad id!", "name": "x", "type": "realtime", "events": ["ban", "unknown"]},
+            {"id": "s1", "name": "s", "type": "scheduled", "events": ["ban", "report"]},
+        ])
+        self.assertEqual(len(tasks), 2)
+        self.assertEqual(tasks[0]["id"], "badid")
+        self.assertEqual(tasks[0]["events"], ["ban"])
+        self.assertEqual(tasks[1]["events"], ["report"])
+
+    def test_legacy_switches_migrate_to_tasks(self):
+        tasks = pn.normalize_tasks(None, {"notify_ban": True, "notify_report": True,
+                                          "wave_threshold": 4, "report_hour": 7})
+        self.assertEqual(len(tasks), 2)
+        self.assertIn("ban", tasks[0]["events"])
+        self.assertEqual(tasks[0]["threshold"], 4)
+        self.assertEqual(tasks[1]["events"], ["report"])
+        self.assertEqual(tasks[1]["hour"], 7)
+
+    def test_daily_report_task_uses_channel_override(self):
+        task = {"id": "r1", "name": "日报", "type": "scheduled", "events": ["report"],
+                "enabled": True, "channel": "reports"}
+        captured = {}
+        def _capture(payload, pc):
+            captured["payload"] = payload
+            return True
+        pc = self._pc([task])
+        with patch.object(pn, "get_poster_config", return_value=pc), \
+             patch.object(pn, "_dispatch_async", side_effect=_capture):
+            self.assertTrue(pn.send_daily_report(pc, task))
+        self.assertEqual(captured["payload"]["channel"], "reports")
+
+
 if __name__ == "__main__":
     unittest.main()
