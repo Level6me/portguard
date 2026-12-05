@@ -15,7 +15,7 @@ import time
 import urllib.parse
 from collections import deque
 
-from core.db import get_db
+from core.db import get_db, load_config
 from core.poster_client import PosterClient
 
 OVERVIEW_CARD_KEY = "portguard-security-overview"
@@ -473,30 +473,205 @@ def test_connection(cfg=None):
     return {"success": ok, "msg": msg if ok else "测试失败: " + msg}
 
 
-def send_test_task(cfg=None, task=None):
-    """控制台「立即推送」：按任务的目标频道/子频道同步试发一条消息。"""
+def _query_one(sql, params=()):
+    """只读查询单行，异常时返回 None，不影响推送主流程。"""
+    conn = None
+    try:
+        conn = get_db()
+        row = conn.execute(sql, tuple(params)).fetchone()
+        return dict(row) if row else None
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _build_task_payload(event, pc, task):
+    """按策略从当前系统真实数据生成消息；无数据时返回 (None, 原因)。"""
+    now_text = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    if event == "ban":
+        row = _query_one(
+            "SELECT e.ip, e.port, e.port_name, e.category, e.level, e.country, "
+            "e.attack_time, COALESCE(b.reason, '') AS reason "
+            "FROM events e LEFT JOIN blacklist b ON b.ip = e.ip "
+            "WHERE e.status = 'BANNED' ORDER BY e.timestamp DESC LIMIT 1")
+        if not row:
+            row = _query_one(
+                "SELECT e.ip, e.port, e.port_name, e.category, e.level, e.country, "
+                "e.attack_time, COALESCE(b.reason, '') AS reason "
+                "FROM events e LEFT JOIN blacklist b ON b.ip = e.ip "
+                "ORDER BY e.timestamp DESC LIMIT 1")
+        if not row:
+            return None, "当前暂无封禁事件"
+        ip = str(row.get("ip") or "-")
+        port = row.get("port") or "-"
+        level = str(row.get("level") or "高危")
+        reason = str(row.get("reason") or row.get("category") or "端口探测")
+        country = str(row.get("country") or "分析中")
+        payload = build_payload(
+            "ban", "🛡️ 已阻断恶意地址 %s" % ip,
+            "触发原因：%s\n目标端口：%s\n威胁等级：%s\n来源地域：%s\n时间：%s" % (
+                reason, port, level, country, row.get("attack_time") or now_text),
+            level=_level_of(level), pc=pc,
+            metrics={
+                "ip": {"label": "攻击 IP", "value": ip[:120], "tone": "danger"},
+                "port": {"label": "目标端口", "value": str(port)},
+                "level": {"label": "威胁等级", "value": level[:60]},
+            },
+            tags=[str(row.get("category") or ""), country])
+        return payload, ""
+
+    if event == "wave":
+        window = _clamp_int(task.get("window"), 60, 5, 86400)
+        row = _query_one(
+            "SELECT COUNT(*) AS c, COUNT(DISTINCT ip) AS ips FROM events "
+            "WHERE status = 'BANNED' AND timestamp >= ?",
+            (int(time.time()) - window,))
+        total = int((row or {}).get("c") or 0)
+        ips = int((row or {}).get("ips") or 0)
+        if not total:
+            return None, "当前 %d 秒窗口内暂无封禁事件" % window
+        payload = build_payload(
+            "wave", "🚨 攻击潮聚合告警：%d 个地址在 %d 秒内被阻断" % (ips, window),
+            "按当前任务窗口实时汇总。\n封禁事件：%d 条\n攻击 IP：%d 个\n时间：%s" % (
+                total, ips, now_text),
+            level="critical", pc=pc,
+            metrics={
+                "count": {"label": "窗口封禁数", "value": str(total), "tone": "danger"},
+                "ips": {"label": "攻击 IP", "value": str(ips)},
+                "window": {"label": "统计窗口", "value": "%d 秒" % window},
+            })
+        return payload, ""
+
+    if event == "unban":
+        row = _query_one(
+            "SELECT ip, unban_time, source_node FROM unbanned_ips "
+            "ORDER BY timestamp DESC LIMIT 1")
+        if not row:
+            return None, "当前暂无解封记录"
+        ip = str(row.get("ip") or "-")
+        operator = str(row.get("source_node") or "控制台")
+        payload = build_payload(
+            "unban", "🔓 已解封 %s" % ip,
+            "操作人：%s\n解封时间：%s\n汇总时间：%s" % (
+                operator, row.get("unban_time") or "-", now_text),
+            level="passive", pc=pc,
+            metrics={"ip": {"label": "已解封 IP", "value": ip[:120]}})
+        return payload, ""
+
+    if event == "new_port":
+        try:
+            from sentry_daemon import get_raw_kernel_listen_ports_with_details
+            details = get_raw_kernel_listen_ports_with_details() or {}
+        except Exception:
+            details = {}
+        if not details:
+            return None, "当前未获取到监听端口（仅支持 Linux /proc）"
+        items = sorted(details.values(), key=lambda x: x.get("port", 0))[:20]
+        timeline = [{
+            "title": "端口 %s" % item.get("port"),
+            "text": "%s (PID %s)" % (item.get("process") or "未知进程", item.get("pid") or "-"),
+        } for item in items]
+        payload = build_payload(
+            "new_port", "🆕 当前监听端口快照（%d 个）" % len(details),
+            "按当前任务策略实时读取内核 LISTEN 端口。\n时间：%s" % now_text,
+            level="active", pc=pc, timeline=timeline,
+            metrics={"ports": {"label": "监听端口", "value": str(len(details))}})
+        return payload, ""
+
+    if event == "c2":
+        try:
+            from sentry_daemon import check_c2_compromise_connections
+            alerts = check_c2_compromise_connections(force=True) or []
+        except Exception:
+            alerts = []
+        if not alerts:
+            return None, "当前未发现 C2 失陷告警"
+        timeline = [{
+            "title": str(a.get("remote_ip") or "未知 IP"),
+            "text": "%s · %s · %s" % (
+                a.get("direction_desc") or a.get("direction") or "-",
+                a.get("process") or "未知进程", a.get("reason") or "可疑连线")[:1000],
+            "tone": "danger",
+        } for a in alerts[:10] if isinstance(a, dict)]
+        payload = build_payload(
+            "c2", "🚨 疑似 C2 反向连线失陷告警（%d 条）" % len(alerts),
+            "检测到主机与可疑地址建立连接，请立即排查进程与出站规则。\n时间：%s" % now_text,
+            level="critical", pc=pc, timeline=timeline,
+            metrics={"alerts": {"label": "失陷告警", "value": str(len(alerts)), "tone": "danger"}})
+        return payload, ""
+
+    if event in ("ops", "cluster"):
+        cfg = load_config()
+        if event == "ops":
+            traps = cfg.get("traps") or []
+            payload = build_payload(
+                "ops", "⚙️ 当前运维态势",
+                "按当前任务策略生成的实时运维快照。\n时间：%s" % now_text,
+                level="active", pc=pc,
+                metrics={
+                    "mode": {"label": "防御模式", "value": str(cfg.get("defense_mode") or "standard")},
+                    "paused": {"label": "防御状态", "value": "已暂停" if cfg.get("defense_paused") else "运行中",
+                               "tone": "warning" if cfg.get("defense_paused") else "success"},
+                    "traps": {"label": "诱捕端口", "value": str(len(traps))},
+                    "web_port": {"label": "控制台端口", "value": str(cfg.get("web_port") or 9099)},
+                })
+            return payload, ""
+        cs = cfg.get("cluster_sync") if isinstance(cfg.get("cluster_sync"), dict) else {}
+        nodes = cs.get("cluster_nodes") if isinstance(cs.get("cluster_nodes"), list) else []
+        timeline = [{
+            "title": str(n.get("ip") or "未知节点"),
+            "text": "端口 %s · %s" % (n.get("port") or "-", n.get("remark") or "协同节点")
+        } for n in nodes[:10] if isinstance(n, dict)]
+        payload = build_payload(
+            "cluster", "🌐 当前集群态势（%d 个节点）" % len(nodes),
+            "按当前任务策略生成的实时集群快照。\n时间：%s" % now_text,
+            level="active", pc=pc, timeline=timeline,
+            metrics={
+                "enabled": {"label": "集群同步", "value": "已启用" if cs.get("enabled") else "未启用"},
+                "nodes": {"label": "协同节点", "value": str(len(nodes))},
+            })
+        return payload, ""
+
+    if event == "report":
+        return _build_report_payload(pc, task), ""
+
+    return None, "策略 %s 无可用数据源" % event
+
+
+def push_now_task(cfg=None, task=None):
+    """控制台「立即推送」：用当前真实数据生成该任务各策略的消息并同步发送。"""
     pc = get_poster_config(cfg)
     task = task if isinstance(task, dict) else {}
     pc = _task_pc(pc, task)
     if not pc.get("enabled"):
         return {"success": False, "msg": "请先启用 Poster 推送"}
     events = [str(e) for e in (task.get("events") or []) if str(e) in TASK_STRATEGIES]
-    labels = [_STRATEGY_LABELS.get(e, e) for e in events] or ["连通性测试"]
-    name = str(task.get("name") or "推送任务")[:80]
+    if not events:
+        return {"success": False, "msg": "任务没有有效的推送策略"}
     target = _target_channel(pc)
-    payload = build_payload(
-        "ops", "🚀 立即推送：%s" % name,
-        "这是一条由控制台「立即推送」触发的测试消息。\n目标频道：%s\n覆盖策略：%s\n时间：%s" % (
-            target, "、".join(labels), time.strftime("%Y-%m-%d %H:%M:%S")),
-        level="active", pc=pc,
-        metrics={
-            "target": {"label": "目标频道", "value": target},
-            "strategy": {"label": "推送策略", "value": "、".join(labels)},
-        },
-        timeline=[{"title": "触发时间", "text": time.strftime("%Y-%m-%d %H:%M:%S")}],
-    )
-    ok, msg = _send_sync(payload, pc)
-    return {"success": ok, "msg": ("已推送至 Poster 频道 %s" % target) if ok else ("立即推送失败: " + msg)}
+    results = []
+    for event in events:
+        if event == "live_card":
+            ok, msg = _push_live_card_sync(pc, task)
+        else:
+            payload, note = _build_task_payload(event, pc, task)
+            if payload is None:
+                results.append((event, False, note))
+                continue
+            ok, msg = _send_sync(payload, pc)
+        results.append((event, ok, msg))
+    success = any(ok for _, ok, _ in results)
+    parts = []
+    for event, ok, msg in results:
+        label = _STRATEGY_LABELS.get(event, event)
+        parts.append("%s：%s" % (label, ("已推送到 %s" % target) if ok else (msg or "无数据")))
+    return {"success": success, "msg": "；".join(parts)}
 
 
 # ---------------------------------------------------------------------------
@@ -718,18 +893,8 @@ def collect_stats(include_details=False):
     return result
 
 
-def update_live_card(cfg=None, task=None):
-    """创建/静默刷新安全概览实时卡，默认不弹通知、不增加未读。"""
-    pc = get_poster_config(cfg)
-    if task is not None:
-        pc = _task_pc(pc, task)
-    if not pc.get("enabled"):
-        return False
-    if task is None and not pc.get("live_card_enabled"):
-        return False
-    ok, err = validate_endpoint(pc.get("base_url"), pc.get("allow_private_endpoint"))
-    if not ok or not str(pc.get("push_key") or "").strip():
-        return False
+def _build_live_card_payload(pc, task=None):
+    """用当前统计生成实时卡载荷，供周期任务与立即推送共用。"""
     stats = collect_stats()
     payload = build_payload(
         "ops", "PortGuard 安全概览", "今日 00:00 至今威胁态势（实时卡静默更新）", pc=pc,
@@ -748,6 +913,37 @@ def update_live_card(cfg=None, task=None):
     payload["card_mode"] = "monitor"
     payload["card_state"] = "live"
     card_key = _task_card_key(task) if task is not None else OVERVIEW_CARD_KEY
+    return payload, card_key
+
+
+def _push_live_card_sync(pc, task=None):
+    """立即推送：同步刷新实时卡并返回结果。"""
+    ok, err = validate_endpoint(pc.get("base_url"), pc.get("allow_private_endpoint"))
+    if not ok:
+        return False, err
+    if not str(pc.get("push_key") or "").strip():
+        return False, "未配置 Poster Push Key"
+    payload, card_key = _build_live_card_payload(pc, task)
+    try:
+        result = _build_client(pc).upsert_live_card(card_key, payload)
+        return True, str(result.get("msg") or result.get("message") or "实时卡已刷新")
+    except Exception as exc:
+        return False, "实时卡刷新失败: %s" % str(exc)[:200]
+
+
+def update_live_card(cfg=None, task=None):
+    """创建/静默刷新安全概览实时卡，默认不弹通知、不增加未读。"""
+    pc = get_poster_config(cfg)
+    if task is not None:
+        pc = _task_pc(pc, task)
+    if not pc.get("enabled"):
+        return False
+    if task is None and not pc.get("live_card_enabled"):
+        return False
+    ok, err = validate_endpoint(pc.get("base_url"), pc.get("allow_private_endpoint"))
+    if not ok or not str(pc.get("push_key") or "").strip():
+        return False
+    payload, card_key = _build_live_card_payload(pc, task)
     def _runner():
         try:
             _build_client(pc).upsert_live_card(card_key, payload)
@@ -759,12 +955,8 @@ def update_live_card(cfg=None, task=None):
     return True
 
 
-def send_daily_report(cfg=None, task=None):
-    pc = get_poster_config(cfg)
-    if task is not None:
-        pc = _task_pc(pc, task)
-    if not pc.get("enabled"):
-        return False
+def _build_report_payload(pc, task=None):
+    """用当前自然日统计生成日报载荷，供周期任务与立即推送共用。"""
     stats = collect_stats(include_details=True)
     lines = [
         "### PortGuard 安全日报", "",
@@ -790,13 +982,23 @@ def send_daily_report(cfg=None, task=None):
         "text": "%s · %s · %s" % (d["level"] or "未知等级", d["attack_time"],
                                   d["reason"] or d["category"] or "端口探测"),
     } for d in details[:10]]
-    return _send_event("report", "📊 PortGuard 安全日报", "今日威胁态势汇总（本地自然日）",
-                  level="active", markdown=md, timeline=timeline, pc=pc,
-                  metrics={
-                      "events": {"label": "安全事件", "value": str(stats["today_events"])},
-                      "ips": {"label": "攻击 IP", "value": str(stats["today_ips"])},
-                      "bans": {"label": "生效封禁", "value": str(stats["active_bans"])},
-                  })
+    return build_payload(
+        "report", "📊 PortGuard 安全日报", "今日威胁态势汇总（本地自然日）",
+        level="active", markdown=md, timeline=timeline, pc=pc,
+        metrics={
+            "events": {"label": "安全事件", "value": str(stats["today_events"])},
+            "ips": {"label": "攻击 IP", "value": str(stats["today_ips"])},
+            "bans": {"label": "生效封禁", "value": str(stats["active_bans"])},
+        })
+
+
+def send_daily_report(cfg=None, task=None):
+    pc = get_poster_config(cfg)
+    if task is not None:
+        pc = _task_pc(pc, task)
+    if not pc.get("enabled"):
+        return False
+    return _dispatch_async(_build_report_payload(pc, task), pc)
 
 
 def _live_card_loop():

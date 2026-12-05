@@ -302,21 +302,63 @@ class PosterTaskTests(unittest.TestCase):
             self.assertTrue(pn.send_daily_report(pc, task))
         self.assertEqual(captured["payload"]["channel"], "reports")
 
-    def test_send_test_task_targets_task_subchannel(self):
+    def test_push_now_task_generates_real_ban_payload(self):
         task = {"id": "t1", "name": "高危封禁", "type": "realtime", "events": ["ban"],
                 "enabled": True, "channel": "ops", "subchannel": "fatal"}
         pc = self._pc([task])
         fake = FakeClient()
+        event_row = {"ip": "203.0.113.7", "port": 22, "port_name": "SSH",
+                     "category": "暴力破解", "level": "极高危", "country": "中国",
+                     "attack_time": "2026-12-05 14:00:00", "reason": "密码爆破"}
         with patch.object(pn, "get_poster_config", return_value=pc), \
+             patch.object(pn, "_query_one", return_value=event_row), \
              patch.object(pn, "validate_endpoint", return_value=(True, "")), \
              patch.object(pn, "_build_client", return_value=fake):
-            result = pn.send_test_task({"poster_push": pc}, task)
+            result = pn.push_now_task({"poster_push": pc}, task)
         self.assertTrue(result["success"])
         payload = fake.pushed[0]
         self.assertEqual(payload["channel"], "ops")
         self.assertEqual(payload["subchannel"], "fatal")
+        self.assertIn("203.0.113.7", payload["title"])
+        self.assertIn("密码爆破", payload["body"])
+        self.assertNotIn("测试", str(payload))
         self.assertIn("ops.fatal", result["msg"])
         self.assertNotIn("pst_key", str(payload))
+
+    def test_push_now_task_reports_no_current_data(self):
+        task = {"id": "t2", "name": "封禁告警", "type": "realtime", "events": ["ban"], "enabled": True}
+        pc = self._pc([task])
+        with patch.object(pn, "get_poster_config", return_value=pc), \
+             patch.object(pn, "_query_one", return_value=None):
+            result = pn.push_now_task({"poster_push": pc}, task)
+        self.assertFalse(result["success"])
+        self.assertIn("暂无封禁事件", result["msg"])
+
+    def test_push_now_task_report_uses_real_report_payload(self):
+        task = {"id": "r1", "name": "日报", "type": "scheduled", "events": ["report"], "enabled": True}
+        pc = self._pc([task])
+        sentinel = {"title": "📊 PortGuard 安全日报", "channel": "portguard"}
+        captured = {}
+        def _capture(payload, cfg):
+            captured["payload"] = payload
+            return True, "已推送"
+        with patch.object(pn, "get_poster_config", return_value=pc), \
+             patch.object(pn, "_build_report_payload", return_value=sentinel), \
+             patch.object(pn, "_send_sync", side_effect=_capture):
+            result = pn.push_now_task({"poster_push": pc}, task)
+        self.assertTrue(result["success"])
+        self.assertIs(captured["payload"], sentinel)
+        self.assertNotIn("测试", result["msg"])
+
+    def test_push_now_task_live_card_uses_sync_upsert(self):
+        task = {"id": "c1", "name": "实时卡", "type": "scheduled", "events": ["live_card"], "enabled": True}
+        pc = self._pc([task])
+        with patch.object(pn, "get_poster_config", return_value=pc), \
+             patch.object(pn, "_push_live_card_sync", return_value=(True, "实时卡已刷新")):
+            result = pn.push_now_task({"poster_push": pc}, task)
+        self.assertTrue(result["success"])
+        self.assertIn("已推送到 portguard", result["msg"])
+        self.assertNotIn("测试", result["msg"])
 
 
 if __name__ == "__main__":

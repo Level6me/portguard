@@ -493,16 +493,16 @@ def handle_poster_test(req, parsed, req_data):
 
 
 def handle_poster_task_test(req, parsed, req_data):
-    """按指定推送任务立即试发一条消息，不写入配置、不泄漏密钥。"""
+    """按指定推送任务生成并推送当前真实数据，不写入配置、不泄漏密钥。"""
     try:
-        from core.poster_notify import normalize_tasks, send_test_task
+        from core.poster_notify import normalize_tasks, push_now_task
         cfg = _poster_cfg_from_form(req_data)
         task = req_data.get("task") if isinstance(req_data.get("task"), dict) else {}
         normalized = normalize_tasks([task])
         if not normalized:
             req._send_json({"success": False, "msg": "推送任务缺少有效的推送策略"})
             return
-        req._send_json(send_test_task(cfg, normalized[0]))
+        req._send_json(push_now_task(cfg, normalized[0]))
     except Exception as exc:
         req._send_json({"success": False, "msg": "立即推送异常: %s" % str(exc)[:200]})
     return
