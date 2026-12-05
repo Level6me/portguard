@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/Level6me/portguard/main/install.sh 
 
 PortGuard 支持把安全事件推送到自托管的 [Poster](https://github.com/Level6me/poster) 服务，使用标准 `poster.push.v1` 协议，零第三方 Python 依赖。
 
-在 Web 控制台底部导航的「通知推送」页中：
+在 Web 控制台「系统设置 → 通知推送」子页中（飞书机器人与 Poster 配置均在此）：
 
 1. 填写 Poster 服务地址（如 `https://poster.example.com`）和 App 生成的 `pst_...` Push Key；
 2. 若 Poster 部署在本机或内网，勾选「允许私网/环回 Poster 地址」（仅可信内网使用）；
