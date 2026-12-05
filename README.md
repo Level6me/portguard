@@ -40,6 +40,23 @@ curl -fsSL https://raw.githubusercontent.com/Level6me/portguard/main/install.sh 
 
 ---
 
+## 📮 Poster 富文本推送
+
+PortGuard 支持把安全事件推送到自托管的 [Poster](https://github.com/Level6me/poster) 服务，使用标准 `poster.push.v1` 协议，零第三方 Python 依赖。
+
+在 Web 控制台「策略中心 → 响应设置 → Poster 富文本推送」中：
+
+1. 填写 Poster 服务地址（如 `https://poster.example.com`）和 App 生成的 `pst_...` Push Key；
+2. 若 Poster 部署在本机或内网，勾选「允许私网/环回 Poster 地址」（仅可信内网使用）；
+3. 选择需要推送的事件：封禁告警与攻击潮聚合、解封、新增监听端口、C2 失陷、运维事件、集群与策略变更、每日安全日报，以及静默刷新的安全概览实时卡；
+4. 点击「测试发送」验证，再保存配置。
+
+每日安全日报按本地时区自然日（00:00 起）统计事件数、攻击 IP、生效封禁、高频地域与端口，并附最近 20 条拦截明细；发送日期持久化在 SQLite，服务重启不会重复推送。可通过「日报发送小时」指定触发时间。
+
+推送全部在后台线程中异步完成，失败静默，不会影响内核封禁主链路；Push Key 仅保存在 `config.json`（0600），配置备份与导出会自动脱敏。
+
+---
+
 ## ⚙️ 运维管理、一键平滑更新与卸载
 
 ### 常用运维命令

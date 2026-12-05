@@ -1115,6 +1115,15 @@ def ban_ip(ip, port=None, port_info=None, reason=None, category=None, level=None
     except Exception:
         pass
 
+    # 7. Poster 富文本推送（封禁告警 + 攻击潮聚合），失败静默
+    try:
+        from core.poster_notify import notify_ban as poster_notify_ban
+        poster_notify_ban(ip, reason=ban_reason, level=event_level, port=port_val,
+                          country=f"{geo_country} {geo_region} {geo_city}".strip(),
+                          category=event_category, cfg=cfg)
+    except Exception:
+        pass
+
 _SYSTEM_PORTS_CACHE = {}
 _SYSTEM_PORTS_CACHE_TIME = 0
 _SYSTEM_PORTS_LOCK = threading.Lock()
@@ -1453,6 +1462,12 @@ def check_and_sync_new_listen_ports():
                     notify_new_listening_port(p, display_name, proc_name=proc_name, pid=pid, cfg=cfg)
                 except Exception as e:
                     print(f"[PortGuard Sentry] 飞书告警通知分发异常: {e}")
+                try:
+                    from core.poster_notify import notify_new_port as poster_notify_new_port
+                    poster_notify_new_port(p, display_name, proc_name=proc_name, pid=pid,
+                                           action="自动纳管放行", cfg=cfg)
+                except Exception:
+                    pass
 
             if added_ports:
                 cfg["business_ports"] = biz_ports

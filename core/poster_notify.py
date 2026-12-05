@@ -1,0 +1,643 @@
+# -*- coding: utf-8 -*-
+"""PortGuard -> Poster 推送桥接层。
+
+设计目标：
+1. 只依赖标准库 + core/poster_client.py，符合 PortGuard 零重型依赖的定位；
+2. 所有推送都在后台线程里做，失败静默，绝不影响内核封禁主链路；
+3. Push Key 只从 config.json 读取，不写日志、不随响应返回；
+4. Base URL 做 SSRF 校验，默认拒绝私网/环回地址（可显式开启）。
+"""
+from __future__ import annotations
+
+import ipaddress
+import socket
+import threading
+import time
+import urllib.parse
+from collections import deque
+
+from core.db import get_db
+from core.poster_client import PosterClient
+
+OVERVIEW_CARD_KEY = "portguard-security-overview"
+
+# 后台并发上限，防止推送风暴拖垮防御进程
+_MAX_CONCURRENT = 8
+_SEMA = threading.BoundedSemaphore(_MAX_CONCURRENT)
+
+_WORKERS_STARTED = False
+_WORKERS_LOCK = threading.Lock()
+_LAST_REPORT_DATE = ""
+
+_RECENT_BANS = deque(maxlen=512)
+_RECENT_BANS_LOCK = threading.Lock()
+_LAST_WAVE_TS = 0.0
+
+# 事件名 -> 配置开关
+_EVENT_SWITCH = {
+    "ban": "notify_ban",
+    "unban": "notify_unban",
+    "new_port": "notify_new_port",
+    "c2": "notify_c2",
+    "ops": "notify_ops",
+    "cluster": "notify_cluster",
+    "report": "notify_report",
+    "wave": "notify_wave",
+}
+
+
+# ---------------------------------------------------------------------------
+# 配置与 URL 校验
+# ---------------------------------------------------------------------------
+
+def get_poster_config(cfg=None):
+    """读取 poster_push 配置，返回合并了默认值的字典。"""
+    if cfg is None:
+        from core.db import load_config
+        cfg = load_config()
+    defaults = {
+        "enabled": False,
+        "base_url": "",
+        "push_key": "",
+        "channel": "portguard",
+        "source": "portguard",
+        "allow_private_endpoint": False,
+        "notify_ban": True,
+        "notify_unban": False,
+        "notify_new_port": True,
+        "notify_c2": True,
+        "notify_ops": True,
+        "notify_cluster": True,
+        "notify_report": True,
+        "notify_wave": True,
+        "live_card_enabled": False,
+        "live_card_interval_seconds": 60,
+        "report_hour": 9,
+        "wave_threshold": 8,
+        "wave_window_seconds": 60,
+    }
+    raw = cfg.get("poster_push") if isinstance(cfg, dict) else None
+    if not isinstance(raw, dict):
+        return defaults
+    result = dict(defaults)
+    for key in defaults:
+        if key in raw:
+            result[key] = raw[key]
+    return result
+
+
+def _check_ip_obj(ip_obj, allow_private):
+    """拒绝任何链路本地/元数据/保留地址；私网与环回需显式开启。"""
+    if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified:
+        return False, "拒绝访问链路本地、组播或保留地址（含云元数据 169.254.169.254）"
+    if ip_obj.is_loopback or ip_obj.is_private:
+        if not allow_private:
+            return False, "目标为私网/环回地址，请先在配置中开启「允许私网 Poster 地址」"
+    return True, ""
+
+
+def validate_endpoint(base_url, allow_private=False):
+    """校验 Poster 服务地址，防止把推送功能变成 SSRF 跳板。"""
+    url = str(base_url or "").strip()
+    if not url:
+        return False, "请先填写 Poster 服务地址"
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except Exception:
+        return False, "服务地址格式不正确"
+    if parsed.scheme not in ("http", "https"):
+        return False, "仅支持 http:// 或 https:// 地址"
+    if parsed.username or parsed.password:
+        return False, "服务地址中不允许包含用户名或密码"
+    if not parsed.hostname or parsed.fragment:
+        return False, "服务地址缺少主机名或包含非法的 # 片段"
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return False, "服务地址端口不合法"
+    if not (1 <= port <= 65535):
+        return False, "服务地址端口不合法"
+
+    host = parsed.hostname.strip("[]")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        return _check_ip_obj(ip_obj, bool(allow_private))
+    except ValueError:
+        pass
+
+    # 域名：解析出的所有地址都必须安全，避免 DNS 指向私网
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except Exception:
+        return False, "无法解析 Poster 服务域名"
+    if not infos:
+        return False, "无法解析 Poster 服务域名"
+    for info in infos:
+        try:
+            ip_obj = ipaddress.ip_address(info[4][0])
+        except (ValueError, IndexError):
+            return False, "域名解析结果不合法"
+        ok, err = _check_ip_obj(ip_obj, bool(allow_private))
+        if not ok:
+            return False, err
+    return True, ""
+
+
+def _build_client(pc):
+    return PosterClient(
+        str(pc.get("base_url") or "").strip(),
+        str(pc.get("push_key") or "").strip(),
+        source=str(pc.get("source") or "portguard"),
+        timeout=6.0,
+        max_retries=1,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 消息构造
+# ---------------------------------------------------------------------------
+
+def _level_of(text):
+    text = str(text or "")
+    if any(k in text for k in ("极高危", "critical", "失陷", "攻击潮")):
+        return "critical"
+    if any(k in text for k in ("高危", "high")):
+        return "timeSensitive"
+    if any(k in text for k in ("中危", "warning")):
+        return "active"
+    return "active"
+
+
+_LEVEL_ALIASES = {
+    "high": "timeSensitive",
+    "urgent": "timeSensitive",
+    "warning": "active",
+    "emergency": "critical",
+    "fatal": "critical",
+    "low": "passive",
+    "silent": "passive",
+    "info": "active",
+    "normal": "active",
+}
+
+
+def _canonical_level(level):
+    text = str(level or "active").strip()
+    return _LEVEL_ALIASES.get(text, text)
+
+
+def _tone_of(level):
+    return {
+        "critical": "danger",
+        "timeSensitive": "warning",
+        "active": "accent",
+        "passive": "neutral",
+    }.get(_canonical_level(level), "accent")
+
+
+def _event_thread(event):
+    return {
+        "ban": "内核封禁",
+        "unban": "人工解封",
+        "new_port": "新增监听端口",
+        "c2": "C2 失陷告警",
+        "ops": "运维事件",
+        "cluster": "集群与策略",
+        "report": "安全报表",
+        "wave": "攻击潮聚合",
+    }.get(event, "安全事件")
+
+
+def build_payload(event, title, body="", *, level=None, tone=None, metrics=None,
+                  timeline=None, markdown=None, tags=None, actions=None,
+                  card_key=None, summary=None, pc=None):
+    """构造符合 poster.push.v1 规范的消息体。"""
+    pc = pc or get_poster_config()
+    level = _canonical_level(level or _level_of(event if event == "c2" else title))
+    payload = {
+        "channel": str(pc.get("channel") or "portguard").strip() or "portguard",
+        "thread": _event_thread(event),
+        "title": str(title)[:300],
+        "level": level,
+        "tone": tone or _tone_of(level),
+        "source": str(pc.get("source") or "portguard"),
+        "tags": ["PortGuard", _event_thread(event)] + [str(t)[:32] for t in (tags or [])[:8]],
+        "body": str(body or "")[:200000],
+        "meta": {"schema_version": 1, "source": "portguard", "event": event},
+    }
+    if summary:
+        payload["summary"] = str(summary)[:280]
+    if card_key:
+        payload["card_key"] = str(card_key)[:80]
+    blocks = []
+    if metrics:
+        items = []
+        if isinstance(metrics, dict):
+            items = [{"key": str(k)[:48], "label": str(v.get("label") or k)[:64],
+                      "value": str(v.get("value", ""))[:120],
+                      "unit": str(v.get("unit") or "")[:24],
+                      "delta": str(v.get("delta") or "")[:32],
+                      "tone": v.get("tone") or "accent"}
+                     for k, v in metrics.items() if isinstance(v, dict)]
+        else:
+            for item in metrics:
+                if not isinstance(item, dict):
+                    continue
+                items.append({
+                    "key": str(item.get("key") or item.get("label") or "metric")[:48],
+                    "label": str(item.get("label") or item.get("key") or "指标")[:64],
+                    "value": str(item.get("value", ""))[:120],
+                    "unit": str(item.get("unit") or "")[:24],
+                    "delta": str(item.get("delta") or "")[:32],
+                    "tone": item.get("tone") or "accent",
+                })
+        if items:
+            blocks.append({"type": "metrics", "items": items[:24]})
+    if timeline:
+        blocks.append({"type": "timeline", "items": list(timeline)[:30]})
+    if markdown:
+        blocks.append({"type": "markdown", "text": str(markdown)[:200000]})
+    if blocks:
+        payload["blocks"] = blocks
+    if actions:
+        payload["actions"] = list(actions)[:8]
+    return payload
+
+
+def _send_sync(payload, pc=None):
+    pc = pc or get_poster_config()
+    ok, err = validate_endpoint(pc.get("base_url"), pc.get("allow_private_endpoint"))
+    if not ok:
+        return False, err
+    if not str(pc.get("push_key") or "").strip():
+        return False, "未配置 Poster Push Key"
+    try:
+        result = _build_client(pc).push(payload)
+        return True, str(result.get("msg") or result.get("message") or "已推送到 Poster")
+    except Exception as exc:
+        # 绝不把 push_key 或完整 URL 带进错误文本
+        return False, "Poster 推送失败: %s" % str(exc)[:200]
+
+
+def _dispatch_async(payload, pc):
+    if not _SEMA.acquire(blocking=False):
+        return False
+    def _runner():
+        try:
+            _send_sync(payload, pc)
+        except Exception:
+            pass
+        finally:
+            _SEMA.release()
+    threading.Thread(target=_runner, daemon=True, name="PosterPush").start()
+    return True
+
+
+def notify(event, title, body="", **kwargs):
+    """异步推送一个事件；配置未开启或该类事件被关闭时直接返回。"""
+    pc = get_poster_config(kwargs.pop("cfg", None))
+    if not pc.get("enabled"):
+        return False
+    switch = _EVENT_SWITCH.get(event)
+    if switch and not pc.get(switch):
+        return False
+    payload = build_payload(event, title, body, pc=pc, **kwargs)
+    return _dispatch_async(payload, pc)
+
+
+def test_connection(cfg=None):
+    """供控制台「测试发送」调用，同步返回结果。"""
+    pc = get_poster_config(cfg)
+    ok, err = validate_endpoint(pc.get("base_url"), pc.get("allow_private_endpoint"))
+    if not ok:
+        return {"success": False, "msg": err}
+    payload = build_payload(
+        "ops", "PortGuard 推送连通性测试",
+        "如果你在 Poster 里看到这条消息，说明推送通道已配置成功。",
+        pc=pc,
+        metrics={"node": {"label": "节点", "value": "PortGuard"},
+                 "status": {"label": "状态", "value": "OK", "tone": "success"}},
+        timeline=[{"title": "测试时间", "text": time.strftime("%Y-%m-%d %H:%M:%S")}],
+    )
+    ok, msg = _send_sync(payload, pc)
+    return {"success": ok, "msg": msg if ok else "测试失败: " + msg}
+
+
+# ---------------------------------------------------------------------------
+# 具体事件
+# ---------------------------------------------------------------------------
+
+def notify_ban(ip, reason="", level="", port=0, country="", category="", cfg=None):
+    title = "🛡️ 已阻断恶意地址 %s" % ip
+    body = "触发原因：%s\n目标端口：%s\n威胁等级：%s\n来源地域：%s\n时间：%s" % (
+        reason or "未知", port or "-", level or "未知", country or "分析中",
+        time.strftime("%Y-%m-%d %H:%M:%S"))
+    metrics = {
+        "ip": {"label": "攻击 IP", "value": str(ip)[:120], "tone": "danger"},
+        "port": {"label": "目标端口", "value": str(port or "-")},
+        "level": {"label": "威胁等级", "value": str(level or "未知"),
+                  "tone": "danger" if "极高危" in str(level) else "warning"},
+    }
+    ok = notify("ban", title, body, level=_level_of(level or "高危"), metrics=metrics,
+                tags=[str(category or ""), str(country or "")], cfg=cfg)
+    _record_ban(ip, cfg)
+    return ok
+
+
+def _record_ban(ip, cfg=None):
+    pc = get_poster_config(cfg)
+    now = time.time()
+    with _RECENT_BANS_LOCK:
+        _RECENT_BANS.append((now, str(ip)))
+        window = max(5, int(pc.get("wave_window_seconds") or 60))
+        recent = [x for x in _RECENT_BANS if now - x[0] <= window]
+        threshold = max(2, int(pc.get("wave_threshold") or 8))
+        global _LAST_WAVE_TS
+        if len(recent) >= threshold and now - _LAST_WAVE_TS >= window:
+            _LAST_WAVE_TS = now
+            notify_wave(len(recent), window, cfg=cfg)
+
+
+def notify_wave(count, window_seconds, cfg=None):
+    title = "🚨 攻击潮聚合告警：%d 个地址在 %d 秒内被阻断" % (count, window_seconds)
+    body = "短时间内出现大量封禁事件，建议检查云安全组与业务暴露面。\n时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S")
+    return notify("wave", title, body, level="critical", tags=["攻击潮"], cfg=cfg,
+                  metrics={"count": {"label": "窗口封禁数", "value": str(count), "tone": "danger"}})
+
+
+def notify_unban(ip, operator="", cfg=None):
+    return notify("unban", "🔓 已解封 %s" % ip,
+                  "操作人：%s\n时间：%s" % (operator or "控制台", time.strftime("%Y-%m-%d %H:%M:%S")),
+                  level="passive", cfg=cfg)
+
+
+def notify_new_port(port, name="", process="", pid=0, action="", cfg=None):
+    return notify("new_port", "🆕 检测到新增监听端口 %s" % port,
+                  "服务：%s\n进程：%s (PID %s)\n处置：%s" % (name or "-", process or "-", pid or "-", action or "-"),
+                  level="active", cfg=cfg,
+                  metrics={"port": {"label": "端口", "value": str(port)}})
+
+
+def notify_c2(alerts, cfg=None):
+    count = len(alerts) if isinstance(alerts, (list, tuple)) else 1
+    timeline = []
+    for item in (alerts or [])[:10]:
+        if isinstance(item, dict):
+            timeline.append({"title": str(item.get("ip") or "未知 IP"),
+                             "text": str(item.get("detail") or item.get("reason") or "疑似 C2 反向连线")[:1000],
+                             "tone": "danger"})
+    return notify("c2", "🚨 疑似 C2 反向连线失陷告警（%d 条）" % count,
+                  "检测到主机与可疑 C2 地址建立连接，请立即排查进程与出站规则。",
+                  level="critical", timeline=timeline, cfg=cfg)
+
+
+def notify_ops(action, detail="", cfg=None):
+    return notify("ops", "⚙️ 运维事件：%s" % action,
+                  "%s\n时间：%s" % (detail, time.strftime("%Y-%m-%d %H:%M:%S")),
+                  level="active", cfg=cfg)
+
+
+def notify_cluster(action, detail="", cfg=None):
+    return notify("cluster", "🌐 集群与策略事件：%s" % action,
+                  "%s\n节点：%s" % (detail, str((get_poster_config(cfg)).get("source") or "portguard")),
+                  level="active", cfg=cfg)
+
+
+# ---------------------------------------------------------------------------
+# 统计、实时卡与周期报表
+# ---------------------------------------------------------------------------
+
+def _natural_day_start():
+    """返回本地时区当天 00:00:00 的 Unix 时间戳（自然日起点）。"""
+    now = time.localtime()
+    return int(time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1)))
+
+
+_REPORT_STATE_KEY = "daily_report_date"
+
+
+def get_report_sent_date():
+    """读取持久化的日报发送日期（YYYY-MM-DD，本地时区）。"""
+    conn = None
+    try:
+        conn = get_db()
+        conn.execute("CREATE TABLE IF NOT EXISTS poster_state (key TEXT PRIMARY KEY, value TEXT)")
+        row = conn.execute("SELECT value FROM poster_state WHERE key = ?",
+                           (_REPORT_STATE_KEY,)).fetchone()
+        return str(row[0]) if row and row[0] else ""
+    except Exception:
+        return ""
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:
+            pass
+
+
+def mark_report_sent(date_str):
+    """持久化记录日报发送日期，避免服务重启后当天重复推送。"""
+    global _LAST_REPORT_DATE
+    conn = None
+    try:
+        conn = get_db()
+        conn.execute("CREATE TABLE IF NOT EXISTS poster_state (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT OR REPLACE INTO poster_state (key, value) VALUES (?, ?)",
+                     (_REPORT_STATE_KEY, str(date_str)))
+        conn.commit()
+        _LAST_REPORT_DATE = str(date_str)
+        return True
+    except Exception:
+        return False
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:
+            pass
+
+
+def should_send_daily_report(pc, today=None, sent_date=None, hour=None):
+    """判断当前是否满足日报发送条件（纯函数，便于测试）。"""
+    pc = pc or {}
+    today = today or time.strftime("%Y-%m-%d")
+    if sent_date is None:
+        sent_date = get_report_sent_date() or _LAST_REPORT_DATE
+    if hour is None:
+        try:
+            hour = max(0, min(23, int(pc.get("report_hour") or 9)))
+        except (TypeError, ValueError):
+            hour = 9
+    try:
+        current_hour = time.localtime().tm_hour
+    except Exception:
+        current_hour = 0
+    return bool(pc.get("enabled") and pc.get("notify_report")
+                and current_hour >= hour and sent_date != today)
+
+
+def collect_stats(include_details=False):
+    """从 SQLite 汇总今日安全数据，供实时卡和日报使用。
+
+    统计窗口为本地时区自然日（当天 00:00 起），而非滚动 24 小时。
+    """
+    result = {"today_events": 0, "today_ips": 0, "active_bans": 0,
+              "top_country": "-", "top_port": "-", "top_port_name": "",
+              "ban_details": []}
+    conn = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        day_start = _natural_day_start()
+        cur.execute("SELECT COUNT(*), COUNT(DISTINCT ip) FROM events WHERE timestamp >= ?", (day_start,))
+        row = cur.fetchone()
+        if row:
+            result["today_events"] = int(row[0] or 0)
+            result["today_ips"] = int(row[1] or 0)
+        cur.execute("SELECT COUNT(*) FROM blacklist WHERE ban_expire IS NULL OR ban_expire > ?", (int(time.time()),))
+        row = cur.fetchone()
+        if row:
+            result["active_bans"] = int(row[0] or 0)
+        cur.execute("SELECT country, COUNT(*) AS c FROM events WHERE timestamp >= ? AND country NOT IN ('', '未知地域', '分析中...') GROUP BY country ORDER BY c DESC LIMIT 1", (day_start,))
+        row = cur.fetchone()
+        if row:
+            result["top_country"] = str(row[0] or "-")
+        cur.execute("SELECT port, port_name, COUNT(*) AS c FROM events WHERE timestamp >= ? GROUP BY port, port_name ORDER BY c DESC LIMIT 1", (day_start,))
+        row = cur.fetchone()
+        if row:
+            result["top_port"] = str(row[0] or "-")
+            result["top_port_name"] = str(row[1] or "")
+        if include_details:
+            cur.execute(
+                "SELECT e.ip, e.port, e.port_name, e.category, e.level, e.attack_time, b.reason "
+                "FROM events e LEFT JOIN blacklist b ON b.ip = e.ip "
+                "WHERE e.timestamp >= ? ORDER BY e.timestamp DESC LIMIT 20",
+                (day_start,))
+            for row in cur.fetchall():
+                result["ban_details"].append({
+                    "ip": str(row[0] or "-"),
+                    "port": str(row[1] or "-"),
+                    "port_name": str(row[2] or ""),
+                    "category": str(row[3] or ""),
+                    "level": str(row[4] or ""),
+                    "attack_time": str(row[5] or ""),
+                    "reason": str(row[6] or ""),
+                })
+    except Exception:
+        pass
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:
+            pass
+    return result
+
+
+def update_live_card(cfg=None):
+    """创建/静默刷新安全概览实时卡，默认不弹通知、不增加未读。"""
+    pc = get_poster_config(cfg)
+    if not pc.get("enabled") or not pc.get("live_card_enabled"):
+        return False
+    ok, err = validate_endpoint(pc.get("base_url"), pc.get("allow_private_endpoint"))
+    if not ok or not str(pc.get("push_key") or "").strip():
+        return False
+    stats = collect_stats()
+    payload = build_payload(
+        "ops", "PortGuard 安全概览", "今日 00:00 至今威胁态势（实时卡静默更新）", pc=pc,
+        metrics={
+            "events": {"label": "今日事件", "value": str(stats["today_events"])},
+            "ips": {"label": "攻击 IP", "value": str(stats["today_ips"])},
+            "bans": {"label": "生效封禁", "value": str(stats["active_bans"]), "tone": "danger"},
+            "country": {"label": "Top 地域", "value": stats["top_country"][:120]},
+            "port": {"label": "Top 端口", "value": stats["top_port"]},
+        },
+        timeline=[{"title": "更新于", "text": time.strftime("%Y-%m-%d %H:%M:%S")}],
+        card_key=OVERVIEW_CARD_KEY,
+    )
+    payload["notify"] = False
+    payload["kind"] = "live_card"
+    payload["card_mode"] = "monitor"
+    payload["card_state"] = "live"
+    def _runner():
+        try:
+            _build_client(pc).upsert_live_card(OVERVIEW_CARD_KEY, payload)
+        except Exception:
+            pass
+    if not _SEMA.acquire(blocking=False):
+        return False
+    threading.Thread(target=_runner, daemon=True, name="PosterCard").start()
+    return True
+
+
+def send_daily_report(cfg=None):
+    pc = get_poster_config(cfg)
+    stats = collect_stats(include_details=True)
+    lines = [
+        "### PortGuard 安全日报", "",
+        "- 统计周期：今日 00:00 至今（本地时间）",
+        "- 安全事件：**%d** 条" % stats["today_events"],
+        "- 攻击 IP：**%d** 个" % stats["today_ips"],
+        "- 当前生效封禁：**%d** 个" % stats["active_bans"],
+        "- 高频来源地域：%s" % stats["top_country"],
+        "- 高频目标端口：%s %s" % (stats["top_port"], stats["top_port_name"]),
+    ]
+    details = stats["ban_details"]
+    if details:
+        lines += ["", "**今日拦截明细（最近 %d 条）**" % len(details)]
+        for d in details:
+            target = "/".join(x for x in (d["port"], d["port_name"]) if x)
+            lines.append("- %s → %s · %s · %s · %s" % (
+                d["ip"], target, d["level"] or "未知等级",
+                d["attack_time"], d["reason"] or d["category"] or "端口探测"))
+    lines += ["", "生成时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S")]
+    md = "\n".join(lines) + "\n"
+    timeline = [{
+        "title": "%s → %s" % (d["ip"], "/".join(x for x in (d["port"], d["port_name"]) if x)),
+        "text": "%s · %s · %s" % (d["level"] or "未知等级", d["attack_time"],
+                                  d["reason"] or d["category"] or "端口探测"),
+    } for d in details[:10]]
+    return notify("report", "📊 PortGuard 安全日报", "今日威胁态势汇总（本地自然日）",
+                  level="active", markdown=md, timeline=timeline, cfg=cfg,
+                  metrics={
+                      "events": {"label": "安全事件", "value": str(stats["today_events"])},
+                      "ips": {"label": "攻击 IP", "value": str(stats["today_ips"])},
+                      "bans": {"label": "生效封禁", "value": str(stats["active_bans"])},
+                  })
+
+
+def _live_card_loop():
+    interval = 60
+    while True:
+        try:
+            pc = get_poster_config()
+            interval = max(30, int(pc.get("live_card_interval_seconds") or 60))
+            if pc.get("enabled") and pc.get("live_card_enabled"):
+                update_live_card(pc)
+        except Exception:
+            pass
+        time.sleep(interval)
+
+
+def _daily_report_loop():
+    while True:
+        try:
+            pc = get_poster_config()
+            if should_send_daily_report(pc):
+                today = time.strftime("%Y-%m-%d")
+                if send_daily_report(pc):
+                    mark_report_sent(today)
+        except Exception:
+            pass
+        time.sleep(300)
+
+
+def start_workers():
+    """幂等启动后台任务；由 web_server.run_server() 调用。"""
+    global _WORKERS_STARTED
+    with _WORKERS_LOCK:
+        if _WORKERS_STARTED:
+            return
+        _WORKERS_STARTED = True
+    threading.Thread(target=_live_card_loop, daemon=True, name="PosterLiveCard").start()
+    threading.Thread(target=_daily_report_loop, daemon=True, name="PosterDailyReport").start()

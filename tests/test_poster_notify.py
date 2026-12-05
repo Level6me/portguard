@@ -1,0 +1,224 @@
+# -*- coding: utf-8 -*-
+"""Poster 推送桥接层单元测试（纯离线，不产生任何网络请求）。"""
+import os
+import sqlite3
+import tempfile
+import time
+import unittest
+from unittest.mock import MagicMock, patch
+
+from core import poster_notify as pn
+from core.db import sanitize_config_for_export
+
+
+class FakeClient(object):
+    def __init__(self):
+        self.pushed = []
+        self.cards = []
+
+    def push(self, payload):
+        self.pushed.append(payload)
+        return {"ok": True}
+
+    def upsert_live_card(self, key, payload):
+        self.cards.append((key, payload))
+        return {"ok": True}
+
+
+class PosterConfigTests(unittest.TestCase):
+
+    def test_defaults_are_disabled(self):
+        pc = pn.get_poster_config({})
+        self.assertFalse(pc["enabled"])
+        self.assertEqual(pc["channel"], "portguard")
+        self.assertFalse(pc["allow_private_endpoint"])
+        self.assertTrue(pc["notify_ban"])
+
+    def test_export_redacts_push_key(self):
+        cfg = {"poster_push": {"push_key": "pst_secret_123", "base_url": "https://x"}}
+        safe = sanitize_config_for_export(cfg)
+        self.assertEqual(safe["poster_push"]["push_key"], "***REDACTED***")
+        self.assertEqual(safe["poster_push"]["base_url"], "https://x")
+
+    def test_endpoint_validation(self):
+        ok, _ = pn.validate_endpoint("http://127.0.0.1:8095", False)
+        self.assertFalse(ok)
+        ok, _ = pn.validate_endpoint("http://127.0.0.1:8095", True)
+        self.assertTrue(ok)
+        ok, _ = pn.validate_endpoint("http://169.254.169.254/latest/meta-data", True)
+        self.assertFalse(ok)
+        ok, _ = pn.validate_endpoint("ftp://example.com", False)
+        self.assertFalse(ok)
+        ok, _ = pn.validate_endpoint("", False)
+        self.assertFalse(ok)
+
+
+class PosterPayloadTests(unittest.TestCase):
+
+    def test_build_payload_blocks(self):
+        payload = pn.build_payload(
+            "ban", "测试封禁", "详情", level="high",
+            metrics=[{"key": "ip", "label": "攻击 IP", "value": "1.2.3.4"}],
+            timeline=[{"title": "时间", "text": "12:00"}],
+            markdown="### 标题",
+        )
+        self.assertEqual(payload["level"], "timeSensitive")
+        self.assertEqual(payload["tone"], "warning")
+        self.assertEqual(payload["tags"][0], "PortGuard")
+        types = [b["type"] for b in payload["blocks"]]
+        self.assertEqual(types, ["metrics", "timeline", "markdown"])
+        self.assertNotIn("push_key", str(payload))
+
+    def test_notify_disabled(self):
+        with patch.object(pn, "get_poster_config", return_value={"enabled": False, "notify_ban": True}):
+            self.assertFalse(pn.notify("ban", "title"))
+
+    def test_notify_skips_switched_off_event(self):
+        pc = {"enabled": True, "notify_ban": False, "channel": "portguard"}
+        with patch.object(pn, "get_poster_config", return_value=pc):
+            self.assertFalse(pn.notify("ban", "title"))
+
+    def test_send_sync_does_not_leak_key(self):
+        pc = {"base_url": "https://poster.example.com", "push_key": "pst_top_secret",
+              "source": "portguard", "channel": "portguard"}
+        fake = FakeClient()
+        with patch.object(pn, "validate_endpoint", return_value=(True, "")), \
+             patch.object(pn, "_build_client", return_value=fake):
+            ok, msg = pn._send_sync({"title": "x"}, pc)
+        self.assertTrue(ok)
+        self.assertEqual(len(fake.pushed), 1)
+        self.assertNotIn("pst_top_secret", msg)
+        self.assertNotIn("pst_top_secret", str(fake.pushed[0]))
+
+    def test_test_connection_reports_error(self):
+        pc = {"base_url": "https://poster.example.com", "push_key": "pst_top_secret"}
+        with patch.object(pn, "validate_endpoint", return_value=(True, "")), \
+             patch.object(pn, "_send_sync", return_value=(False, "HTTP 500")):
+            result = pn.test_connection({"poster_push": pc})
+        self.assertFalse(result["success"])
+        self.assertNotIn("pst_top_secret", result["msg"])
+
+
+class _TempDBMixin(object):
+    """给日报相关测试提供独立的临时 SQLite 文件库。"""
+
+    def setUp(self):
+        fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        conn = sqlite3.connect(self.db_path)
+        conn.executescript("""
+        CREATE TABLE events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT, port INTEGER,
+            port_name TEXT, category TEXT, level TEXT, country TEXT,
+            attack_time TEXT, timestamp INTEGER, status TEXT DEFAULT 'BANNED'
+        );
+        CREATE TABLE blacklist (ip TEXT PRIMARY KEY, reason TEXT, timestamp INTEGER, ban_expire INTEGER);
+        CREATE INDEX idx_t ON events(timestamp);
+        """)
+        conn.commit()
+        conn.close()
+
+        def _get_db():
+            c = sqlite3.connect(self.db_path)
+            c.row_factory = sqlite3.Row
+            return c
+
+        self._db_patcher = patch.object(pn, "get_db", side_effect=_get_db)
+        self._db_patcher.start()
+        pn._LAST_REPORT_DATE = ""
+
+    def tearDown(self):
+        self._db_patcher.stop()
+        try:
+            os.unlink(self.db_path)
+        except OSError:
+            pass
+
+
+class PosterDailyReportTests(_TempDBMixin, unittest.TestCase):
+
+    def test_natural_day_start(self):
+        start = pn._natural_day_start()
+        local = time.localtime(start)
+        self.assertEqual(local.tm_hour, 0)
+        self.assertEqual(local.tm_min, 0)
+        self.assertEqual(local.tm_sec, 0)
+        self.assertLess(time.time() - start, 86400)
+
+    def test_should_send_respects_switch_and_date(self):
+        pc = {"enabled": True, "notify_report": True, "report_hour": 0}
+        today = time.strftime("%Y-%m-%d")
+        self.assertTrue(pn.should_send_daily_report(pc, today=today, sent_date="", hour=0))
+        self.assertFalse(pn.should_send_daily_report(pc, today=today, sent_date=today, hour=0))
+        off = dict(pc, enabled=False)
+        self.assertFalse(pn.should_send_daily_report(off, today=today, sent_date="", hour=0))
+        off = dict(pc, notify_report=False)
+        self.assertFalse(pn.should_send_daily_report(off, today=today, sent_date="", hour=0))
+
+    def test_report_date_persists_across_restart(self):
+        today = time.strftime("%Y-%m-%d")
+        self.assertEqual(pn.get_report_sent_date(), "")
+        self.assertTrue(pn.mark_report_sent(today))
+        # 模拟进程重启：内存标记清空后仍从 SQLite 读取到已发送
+        pn._LAST_REPORT_DATE = ""
+        self.assertEqual(pn.get_report_sent_date(), today)
+        self.assertFalse(pn.should_send_daily_report(
+            {"enabled": True, "notify_report": True},
+            today=today, hour=0))
+
+    def test_collect_stats_uses_natural_day_and_details(self):
+        day_start = pn._natural_day_start()
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(
+            "INSERT INTO events (ip, port, port_name, category, level, attack_time, timestamp) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("203.0.113.7", 22, "SSH", "端口扫描", "高危", "09:15:00", day_start + 10))
+        # 自然日之前的事件不应计入
+        conn.execute(
+            "INSERT INTO events (ip, port, category, level, attack_time, timestamp) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("198.51.100.9", 80, "端口扫描", "高危", "23:50:00", day_start - 600))
+        conn.execute("INSERT INTO blacklist (ip, reason) VALUES (?, ?)",
+                     ("203.0.113.7", "SYN 扫描命中诱饵端口"))
+        conn.commit()
+        conn.close()
+        stats = pn.collect_stats(include_details=True)
+        self.assertEqual(stats["today_events"], 1)
+        self.assertEqual(stats["today_ips"], 1)
+        self.assertEqual(len(stats["ban_details"]), 1)
+        self.assertEqual(stats["ban_details"][0]["reason"], "SYN 扫描命中诱饵端口")
+        self.assertNotIn("198.51.100.9", str(stats["ban_details"]))
+
+    def test_daily_report_contains_details_without_key(self):
+        day_start = pn._natural_day_start()
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(
+            "INSERT INTO events (ip, port, port_name, category, level, attack_time, timestamp) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("203.0.113.7", 22, "SSH", "端口扫描", "高危", "09:15:00", day_start + 10))
+        conn.execute("INSERT INTO blacklist (ip, reason) VALUES (?, ?)",
+                     ("203.0.113.7", "SYN 扫描"))
+        conn.commit()
+        conn.close()
+        pc = {"enabled": True, "notify_report": True, "channel": "portguard",
+              "base_url": "https://poster.example.com", "push_key": "pst_secret_xyz",
+              "source": "portguard", "report_hour": 0}
+        captured = {}
+
+        def _capture(payload, cfg):
+            captured["payload"] = payload
+            return True
+
+        with patch.object(pn, "get_poster_config", return_value=pc), \
+             patch.object(pn, "_dispatch_async", side_effect=_capture):
+            pn.send_daily_report()
+        payload = captured["payload"]
+        text = str(payload)
+        self.assertIn("今日拦截明细", text)
+        self.assertIn("203.0.113.7", text)
+        self.assertIn("本地自然日", text)
+        self.assertNotIn("pst_secret_xyz", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

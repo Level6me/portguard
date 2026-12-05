@@ -320,6 +320,11 @@ def handle_unban(req, parsed, req_data):
     # 广播解封至全网集群协同节点
     broadcast_cluster_unban(ip)
     invalidate_blacklist_cache()
+    try:
+        from core.poster_notify import notify_unban as poster_notify_unban
+        poster_notify_unban(ip, operator=f"手动解封({_resolve_req_client_ip(req)})")
+    except Exception:
+        pass
     req._send_json({"success": True, "msg": f"已成功从内核黑名单与防火墙中解封: {ip}（已同步全网集群协同解封）"})
     return
 
@@ -595,6 +600,11 @@ def handle_whitelist_add(req, parsed, req_data):
     auto_heal_whitelist_ips(cfg.get("whitelist", []))
 
     extra_tip = "（已自动解除原黑名单封禁并撤销防火墙阻断）" if was_banned else ""
+    try:
+        from core.poster_notify import notify_cluster as poster_notify_cluster
+        poster_notify_cluster("白名单新增", f"{ip} · {remark} · {node_name}")
+    except Exception:
+        pass
     req._send_json({"success": True, "msg": f"已成功将 {ip} 加入信任白名单{extra_tip}！"})
     return
 
@@ -613,6 +623,11 @@ def handle_whitelist_delete(req, parsed, req_data):
     auto_heal_whitelist_ips(new_whitelist)
     # 广播至集群协同节点
     broadcast_cluster_whitelist("delete", ip)
+    try:
+        from core.poster_notify import notify_cluster as poster_notify_cluster
+        poster_notify_cluster("白名单移除", ip)
+    except Exception:
+        pass
     req._send_json({"success": True, "msg": f"已移除白名单并同步更新内核规则: {ip}"})
     return
 

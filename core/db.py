@@ -90,6 +90,27 @@ DEFAULT_CONFIG = {
         "allow_private_nodes": False
     },
     "trusted_proxies": [],
+    "poster_push": {
+        "enabled": False,
+        "base_url": "",
+        "push_key": "",
+        "channel": "portguard",
+        "source": "portguard",
+        "allow_private_endpoint": False,
+        "notify_ban": True,
+        "notify_unban": False,
+        "notify_new_port": True,
+        "notify_c2": True,
+        "notify_ops": True,
+        "notify_cluster": True,
+        "notify_report": True,
+        "notify_wave": True,
+        "live_card_enabled": False,
+        "live_card_interval_seconds": 60,
+        "report_hour": 9,
+        "wave_threshold": 8,
+        "wave_window_seconds": 60
+    },
     "feishu_bot": {
         "enabled": False,
         "bot_type": "app",
@@ -276,6 +297,9 @@ def sanitize_config_for_export(cfg):
         for k in ("app_secret", "secret", "webhook_url"):
             if fb.get(k):
                 fb[k] = "***REDACTED***"
+    pp = safe_cfg.get("poster_push")
+    if isinstance(pp, dict) and pp.get("push_key"):
+        pp["push_key"] = "***REDACTED***"
     return safe_cfg
 
 def get_db():
@@ -484,7 +508,15 @@ def init_db(auto_heal=True):
         )
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_daily_dim_type ON daily_analytics_dim(dim_type, stat_date)")
-            
+
+        # Poster 日报发送状态（持久化，避免进程重启后重复推送）
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS poster_state (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+        """)
+
         conn.commit()
     if auto_heal:
         heal_cluster_geo_history()

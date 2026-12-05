@@ -667,6 +667,13 @@ def run_server():
     init_db()
     _ensure_batch_log_worker()
     cfg = load_config()
+    # Poster 推送后台任务（实时卡 / 每日报表），失败不影响服务启动
+    try:
+        from core.poster_notify import start_workers as poster_start_workers, notify_ops as poster_notify_ops
+        poster_start_workers()
+        poster_notify_ops("服务启动", "PortGuard 控制台与防御引擎已启动")
+    except Exception:
+        pass
     try:
         healed = auto_heal_whitelist_ips()
         if healed > 0:

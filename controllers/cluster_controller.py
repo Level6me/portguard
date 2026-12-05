@@ -606,6 +606,11 @@ def handle_cluster_nodes_add(req, parsed, req_data):
     cluster_cfg["cluster_nodes"] = new_list
     cfg["cluster_sync"] = cluster_cfg
     save_config(cfg)
+    try:
+        from core.poster_notify import notify_cluster as poster_notify_cluster
+        poster_notify_cluster("协同节点变更", f"{ip_raw}:{port} · {remark or '新增/更新'}")
+    except Exception:
+        pass
     req._send_json({
         "success": True, 
         "msg": f"协同节点 {ip_raw}:{port} 已成功添加！" if not updated else f"协同节点 {ip_raw}:{port} 配置已更新！",
@@ -637,6 +642,11 @@ def handle_cluster_nodes_delete(req, parsed, req_data):
     cluster_cfg["cluster_nodes"] = new_list
     cfg["cluster_sync"] = cluster_cfg
     save_config(cfg)
+    try:
+        from core.poster_notify import notify_cluster as poster_notify_cluster
+        poster_notify_cluster("协同节点移除", ip_raw)
+    except Exception:
+        pass
     req._send_json({"success": True, "msg": f"协同节点 {ip_raw} 已成功移除", "nodes": new_list})
     return
 

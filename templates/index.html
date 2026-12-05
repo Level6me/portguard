@@ -1690,6 +1690,80 @@
                     </div>
                 </div>
 
+                <!-- 0.10 Poster 富文本推送中心 (poster.push.v1) -->
+                <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 12px; padding: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
+                        <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 220px;">
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span style="font-weight: 700; font-size: 14px; color: var(--text);">📮 Poster 富文本推送</span>
+                                <span class="tag" id="poster-status-badge" style="background: rgba(142, 142, 147, 0.15); color: var(--text-sec); font-weight: 700;">未启用</span>
+                            </div>
+                            <span style="font-size: 11px; color: var(--text-sec); line-height: 1.5;">
+                                将封禁告警、攻击潮、运维/集群事件、安全日报与实时概览卡推送到你自托管的 Poster 服务。使用标准 <code>poster.push.v1</code> 协议，仅依赖 Python 标准库。
+                            </span>
+                        </div>
+                        <label style="font-size: 12px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                            <input type="checkbox" id="poster-enabled-toggle" onchange="togglePosterUI()" style="transform: scale(1.2); cursor: pointer;">
+                            <span>启用 Poster 推送</span>
+                        </label>
+                    </div>
+
+                    <div style="background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px; margin-bottom: 14px;">
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 12px;">
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🌐 Poster 服务地址</label>
+                                <input type="text" id="poster-base-url-input" class="input-field" placeholder="https://poster.example.com 或 http://127.0.0.1:8095" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
+                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">💡 公网域名默认放行；本机/内网地址需勾选下方「允许私网地址」。</div>
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">🔑 Push Key</label>
+                                <input type="password" id="poster-push-key-input" class="input-field" placeholder="pst_xxxxxxxx...（保持 ****** 表示不修改）" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px 10px;">
+                                <div style="font-size: 10px; color: var(--text-sec); margin-top: 5px; line-height: 1.4;">💡 来自 Poster App「添加服务器」生成的独立推送密钥，仅在 config.json 中以 0600 保存。</div>
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">📁 默认频道</label>
+                                <input type="text" id="poster-channel-input" class="input-field" placeholder="portguard" value="portguard" style="width: 100%; font-size: 12px; padding: 8px 10px;">
+                            </div>
+                        </div>
+
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px;">
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">实时卡刷新（秒）</label>
+                                <input type="number" id="poster-card-interval-input" class="input-field" min="30" max="86400" value="60" style="width: 100%; padding: 8px 10px;">
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">日报发送小时 (0-23)</label>
+                                <input type="number" id="poster-report-hour-input" class="input-field" min="0" max="23" value="9" style="width: 100%; padding: 8px 10px;">
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">攻击潮阈值（次）</label>
+                                <input type="number" id="poster-wave-threshold-input" class="input-field" min="2" max="1000" value="8" style="width: 100%; padding: 8px 10px;">
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; font-weight: 700; color: var(--text-sec); display: block; margin-bottom: 6px;">攻击潮窗口（秒）</label>
+                                <input type="number" id="poster-wave-window-input" class="input-field" min="5" max="86400" value="60" style="width: 100%; padding: 8px 10px;">
+                            </div>
+                        </div>
+
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; margin-bottom: 12px; padding: 10px 12px; background: var(--card-sec); border-radius: 8px; border: 1px solid var(--border-subtle);">
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-ban-toggle" checked style="accent-color: var(--accent);"><span>封禁告警 + 攻击潮聚合</span></label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-unban-toggle" style="accent-color: var(--accent);"><span>人工解封</span></label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-port-toggle" checked style="accent-color: var(--accent);"><span>新增监听端口</span></label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-c2-toggle" checked style="accent-color: var(--accent);"><span>C2 失陷告警</span></label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-ops-toggle" checked style="accent-color: var(--accent);"><span>运维与系统事件</span></label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-cluster-toggle" checked style="accent-color: var(--accent);"><span>集群与策略变更</span></label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-notify-report-toggle" checked style="accent-color: var(--accent);"><span>每日安全日报</span></label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-live-card-toggle" style="accent-color: var(--accent);"><span>安全概览实时卡（静默刷新）</span></label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer;"><input type="checkbox" id="poster-allow-private-toggle" style="accent-color: var(--warning);"><span>⚠️ 允许私网/环回 Poster 地址（仅可信内网）</span></label>
+                        </div>
+
+                        <div style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap;">
+                            <button type="button" class="pill-btn" onclick="testPosterNotification()" id="btn-test-poster" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer; border-color: var(--accent); color: var(--accent);">🧪 测试发送</button>
+                            <button type="button" class="pill-btn primary" onclick="savePosterSettingsOnly()" id="btn-save-poster" style="font-size: 11px; font-weight: 700; padding: 6px 16px; cursor: pointer;">💾 保存 Poster 配置</button>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- 1. 扫描与探测防御开关 -->
                 <div style="background: var(--card-sec); border: 1px solid var(--border); border-radius: 10px; padding: 14px;">
                     <div style="font-weight: 700; font-size: 13px; color: var(--text); margin-bottom: 6px;">🔍 端口扫描行为检测设置</div>
@@ -6519,6 +6593,8 @@
                 }
             }
 
+            if (data.poster_push) applyPosterSettings(data.poster_push);
+
             if (document.getElementById('feishu-auto-manage-listen-ports-toggle')) {
                 document.getElementById('feishu-auto-manage-listen-ports-toggle').checked = data.auto_manage_listen_ports !== false;
             }
@@ -6639,6 +6715,119 @@
             showToast('测试异常: ' + e, '⚠️');
         } finally {
             if (btn) { btn.disabled = false; btn.innerText = '🧪 校验长连接并测试发送'; }
+        }
+    }
+
+    function readPosterForm() {
+        const val = (id) => document.getElementById(id)?.value.trim() || '';
+        const chk = (id) => !!document.getElementById(id)?.checked;
+        return {
+            enabled: chk('poster-enabled-toggle'),
+            base_url: val('poster-base-url-input'),
+            push_key: val('poster-push-key-input'),
+            channel: val('poster-channel-input') || 'portguard',
+            allow_private_endpoint: chk('poster-allow-private-toggle'),
+            notify_ban: chk('poster-notify-ban-toggle'),
+            notify_unban: chk('poster-notify-unban-toggle'),
+            notify_new_port: chk('poster-notify-port-toggle'),
+            notify_c2: chk('poster-notify-c2-toggle'),
+            notify_ops: chk('poster-notify-ops-toggle'),
+            notify_cluster: chk('poster-notify-cluster-toggle'),
+            notify_report: chk('poster-notify-report-toggle'),
+            notify_wave: chk('poster-notify-ban-toggle'),
+            live_card_enabled: chk('poster-live-card-toggle'),
+            live_card_interval_seconds: Number(document.getElementById('poster-card-interval-input')?.value || 60),
+            report_hour: Number(document.getElementById('poster-report-hour-input')?.value || 9),
+            wave_threshold: Number(document.getElementById('poster-wave-threshold-input')?.value || 8),
+            wave_window_seconds: Number(document.getElementById('poster-wave-window-input')?.value || 60)
+        };
+    }
+
+    function applyPosterSettings(pp) {
+        if (!pp || typeof pp !== 'object') return;
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = v ?? ''; };
+        const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+        setChk('poster-enabled-toggle', pp.enabled);
+        setVal('poster-base-url-input', pp.base_url);
+        setVal('poster-push-key-input', pp.push_key);
+        setVal('poster-channel-input', pp.channel || 'portguard');
+        setChk('poster-allow-private-toggle', pp.allow_private_endpoint);
+        setChk('poster-notify-ban-toggle', pp.notify_ban !== false);
+        setChk('poster-notify-unban-toggle', pp.notify_unban);
+        setChk('poster-notify-port-toggle', pp.notify_new_port !== false);
+        setChk('poster-notify-c2-toggle', pp.notify_c2 !== false);
+        setChk('poster-notify-ops-toggle', pp.notify_ops !== false);
+        setChk('poster-notify-cluster-toggle', pp.notify_cluster !== false);
+        setChk('poster-notify-report-toggle', pp.notify_report !== false);
+        setChk('poster-live-card-toggle', pp.live_card_enabled);
+        setVal('poster-card-interval-input', pp.live_card_interval_seconds || 60);
+        setVal('poster-report-hour-input', pp.report_hour ?? 9);
+        setVal('poster-wave-threshold-input', pp.wave_threshold || 8);
+        setVal('poster-wave-window-input', pp.wave_window_seconds || 60);
+        togglePosterUI();
+    }
+
+    function togglePosterUI() {
+        const enabled = !!document.getElementById('poster-enabled-toggle')?.checked;
+        const badge = document.getElementById('poster-status-badge');
+        if (badge) {
+            badge.className = enabled ? 'tag success' : 'tag';
+            badge.style.background = enabled ? '' : 'rgba(142, 142, 147, 0.15)';
+            badge.style.color = enabled ? '' : 'var(--text-sec)';
+            badge.innerText = enabled ? '🟢 已启用' : '未启用';
+        }
+    }
+
+    async function savePosterSettingsOnly() {
+        const btn = document.getElementById('btn-save-poster');
+        const pp = readPosterForm();
+        if (pp.enabled && !pp.base_url) {
+            showToast('已启用 Poster 推送，请先填写服务地址', '⚠️');
+            document.getElementById('poster-base-url-input')?.focus();
+            return;
+        }
+        try {
+            if (btn) { btn.disabled = true; btn.innerText = '⏳ 正在保存...'; }
+            const res = await fetch('/api/settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ poster_push: pp })
+            });
+            const data = await res.json();
+            if (data.success) {
+                showToast(data.msg || 'Poster 配置已保存', '🎉');
+                loadSystemSettings();
+            } else {
+                showToast(data.msg || '保存失败', '⚠️');
+            }
+        } catch (e) {
+            showToast('保存异常: ' + e, '⚠️');
+        } finally {
+            if (btn) { btn.disabled = false; btn.innerText = '💾 保存 Poster 配置'; }
+        }
+    }
+
+    async function testPosterNotification() {
+        const btn = document.getElementById('btn-test-poster');
+        const pp = readPosterForm();
+        if (!pp.base_url) {
+            showToast('请先填写 Poster 服务地址', '⚠️');
+            document.getElementById('poster-base-url-input')?.focus();
+            return;
+        }
+        try {
+            if (btn) { btn.disabled = true; btn.innerText = '⏳ 发送中...'; }
+            const res = await fetch('/api/settings/poster/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(pp)
+            });
+            const data = await res.json();
+            showToast(data.success ? (data.msg || '测试消息已送达 Poster') : ('测试失败: ' + (data.msg || '未知错误')), data.success ? '🎉' : '⚠️');
+        } catch (e) {
+            showToast('测试异常: ' + e, '⚠️');
+        } finally {
+            if (btn) { btn.disabled = false; btn.innerText = '🧪 测试发送'; }
         }
     }
 
@@ -7022,6 +7211,9 @@
                     notify_new_listen_port: fbPortNotify,
                     notify_ban_ip: fbBanNotify
                 };
+            }
+            if (document.getElementById('poster-enabled-toggle')) {
+                payload.poster_push = readPosterForm();
             }
             if (adminPassword && !adminPassword.startsWith('***')) {
                 payload.admin_password = adminPassword;

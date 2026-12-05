@@ -61,6 +61,15 @@ def handle_settings_get(req, parsed):
         if "admin_open_ids" not in feishu_bot or not isinstance(feishu_bot["admin_open_ids"], list):
             feishu_bot["admin_open_ids"] = []
 
+    poster_push = cfg.get("poster_push")
+    if isinstance(poster_push, dict):
+        poster_push = dict(poster_push)
+        raw_key = str(poster_push.get("push_key") or "").strip()
+        poster_push["push_key"] = ("*" * len(raw_key)) if raw_key else ""
+        poster_push["push_key_configured"] = bool(raw_key)
+    else:
+        poster_push = {}
+
     req._send_json({
         "trap_threshold": int(cfg.get("trap_threshold", 2) or 2),
         "trap_window_seconds": int(cfg.get("trap_window_seconds", 30) or 30),
@@ -78,6 +87,7 @@ def handle_settings_get(req, parsed):
         "dynamic_honeypot_ports": bool(cfg.get("dynamic_honeypot_ports", True)),
         "auto_manage_listen_ports": bool(cfg.get("auto_manage_listen_ports", True)),
         "feishu_bot": feishu_bot,
+        "poster_push": poster_push,
         "defense_paused": bool(cfg.get("defense_paused", False)),
         "node_name": str(cfg.get("node_name", "本机节点") or "本机节点"),
         "cluster_sync": cluster_sync,
@@ -110,6 +120,12 @@ def handle_config_backup(req, parsed):
 def handle_compromise_check(req, parsed):
     # C2 反向连线失陷检测
     alerts = check_c2_compromise_connections()
+    if alerts:
+        try:
+            from core.poster_notify import notify_c2 as poster_notify_c2
+            poster_notify_c2(alerts)
+        except Exception:
+            pass
     req._send_json({
         "status": "safe" if not alerts else "warning",
         "compromised_alerts": alerts,
@@ -145,6 +161,7 @@ def handle_defense_toggle(req, parsed, req_data):
 
 def handle_settings_post(req, parsed, req_data):
     cfg = load_config()
+    poster_warning = ""
     if "node_name" in req_data:
         cfg["node_name"] = str(req_data["node_name"]).strip() or "本机节点"
     if "trap_threshold" in req_data:
@@ -251,8 +268,45 @@ def handle_settings_post(req, parsed, req_data):
         cfg["feishu_bot"] = fb_dict
         reload_feishu_ws(cfg)
 
+    if "poster_push" in req_data and isinstance(req_data["poster_push"], dict):
+        incoming_pp = req_data["poster_push"]
+        old_pp = cfg.get("poster_push", {})
+        if not isinstance(old_pp, dict):
+            old_pp = {}
+        pp_dict = dict(old_pp)
+        for key in ("base_url", "push_key", "channel", "source", "allow_private_endpoint",
+                    "live_card_enabled", "live_card_interval_seconds", "report_hour",
+                    "wave_threshold", "wave_window_seconds", "notify_ban", "notify_unban",
+                    "notify_new_port", "notify_c2", "notify_ops", "notify_cluster",
+                    "notify_report", "notify_wave"):
+            if key in incoming_pp:
+                pp_dict[key] = incoming_pp[key]
+        # Push Key 为脱敏掩码时保留旧值
+        incoming_key = str(pp_dict.get("push_key") or "").strip()
+        if incoming_key and all(ch == "*" for ch in incoming_key):
+            pp_dict["push_key"] = str(old_pp.get("push_key") or "").strip()
+        pp_dict["enabled"] = bool(incoming_pp.get("enabled", False))
+        if pp_dict["enabled"]:
+            try:
+                from core.poster_notify import validate_endpoint
+                ok, err = validate_endpoint(pp_dict.get("base_url"), pp_dict.get("allow_private_endpoint"))
+                if not ok:
+                    pp_dict["enabled"] = False
+                    poster_warning = "（Poster 未启用：" + err + "）"
+            except Exception:
+                pp_dict["enabled"] = False
+        for key in ("live_card_interval_seconds", "report_hour", "wave_threshold", "wave_window_seconds"):
+            pp_dict[key] = _safe_int(pp_dict.get(key), 60 if key == "live_card_interval_seconds" else 9,
+                                     1 if key != "report_hour" else 0, 86400)
+        cfg["poster_push"] = pp_dict
+
     save_config(cfg)
-    req._send_json({"success": True, "msg": "系统防御设置已成功保存并立即生效！"})
+    try:
+        from core.poster_notify import notify_ops as poster_notify_ops
+        poster_notify_ops("防御策略变更", "全局设置已通过控制台保存并即时生效")
+    except Exception:
+        pass
+    req._send_json({"success": True, "msg": "系统防御设置已成功保存并立即生效！" + poster_warning})
     return
 
 
@@ -302,6 +356,11 @@ def handle_config_rollback(req, parsed, req_data):
             trap_instance.reload()
             auto_heal_whitelist_ips(restored_cfg.get("whitelist", []))
             reload_feishu_ws(restored_cfg)
+        except Exception:
+            pass
+        try:
+            from core.poster_notify import notify_ops as poster_notify_ops
+            poster_notify_ops("配置快照回滚", snap_filename)
         except Exception:
             pass
     req._send_json({"success": ok, "msg": msg})
@@ -374,6 +433,11 @@ def handle_auth_login(req, parsed, req_data):
                 entry["fails"] = entry.get("fails", 0) + 1
             if entry["fails"] >= 5:
                 entry["lock_until"] = now + 300
+                try:
+                    from core.poster_notify import notify_ops as poster_notify_ops
+                    poster_notify_ops("控制台登录失败锁定", f"来源 {client_ip} 连续 5 次密码错误，已锁定 5 分钟")
+                except Exception:
+                    pass
             _LOGIN_FAIL_TRACKER[client_ip] = entry
         req._send_json({"success": False, "msg": "认证失败：管理密码错误"}, status=403)
 
@@ -389,6 +453,31 @@ def handle_auth_logout(req, parsed, req_data):
     req.send_header('Set-Cookie', cookie_header)
     req.end_headers()
     req.wfile.write(json.dumps({"success": True, "msg": "已安全退出管理登录"}).encode('utf-8'))
+
+
+def handle_poster_test(req, parsed, req_data):
+    """Poster 推送通道测试：允许用表单当前值试发，但绝不保存密钥。"""
+    cfg = load_config()
+    current = cfg.get("poster_push") if isinstance(cfg.get("poster_push"), dict) else {}
+    merged = dict(current)
+    for key in ("base_url", "push_key", "channel", "source", "allow_private_endpoint"):
+        if key not in req_data:
+            continue
+        val = req_data.get(key)
+        if key == "allow_private_endpoint":
+            merged[key] = bool(val)
+        elif key == "push_key":
+            text = str(val or "").strip()
+            if text and not all(ch == "*" for ch in text):
+                merged[key] = text
+        else:
+            merged[key] = str(val or "").strip()
+    try:
+        from core.poster_notify import test_connection
+        req._send_json(test_connection({"poster_push": merged}))
+    except Exception as exc:
+        req._send_json({"success": False, "msg": "Poster 测试异常: %s" % str(exc)[:200]})
+    return
 
 
 
