@@ -2170,13 +2170,10 @@
             </div>
             <div id="poster-task-strategies-scheduled" style="display: none; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
                 <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-report" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">每日安全日报</label>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_card" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">安全概览实时卡（旧版兼容）</label>
             </div>
             <div id="poster-task-strategies-live_card" style="display: none; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_overview" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">🛡️ 安全态势监控卡</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_overview" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">🛡️ 24H 安全态势总览卡</label>
                 <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_wave" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">🚨 攻击潮动态追踪卡</label>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_traffic" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">🌍 流量与访问审计卡</label>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_cluster" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">🌐 节点与集群健康卡</label>
             </div>
         </div>
         <div id="poster-task-params" style="display: none; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
@@ -6860,13 +6857,13 @@
     const POSTER_STRATEGY_LABELS = {
         ban: '封禁告警', wave: '攻击潮聚合', unban: '人工解封',
         new_port: '新增监听端口', c2: 'C2 失陷告警', ops: '运维事件',
-        cluster: '集群与策略变更', report: '每日安全日报', live_card: '安全概览实时卡',
-        live_overview: '安全态势监控卡', live_wave: '攻击潮动态追踪卡',
-        live_traffic: '流量与访问审计卡', live_cluster: '节点与集群健康卡'
+        cluster: '集群与策略变更', report: '每日安全日报', live_card: '24H 安全态势总览卡',
+        live_overview: '24H 安全态势总览卡', live_wave: '攻击潮动态追踪卡',
+        live_traffic: '24H 安全态势总览卡', live_cluster: '24H 安全态势总览卡'
     };
     const POSTER_REALTIME = ['ban', 'wave', 'unban', 'new_port', 'c2', 'ops', 'cluster'];
-    const POSTER_SCHEDULED = ['report', 'live_card'];
-    const POSTER_LIVE_CARDS = ['live_overview', 'live_wave', 'live_traffic', 'live_cluster'];
+    const POSTER_SCHEDULED = ['report'];
+    const POSTER_LIVE_CARDS = ['live_overview', 'live_wave'];
     let posterTasks = [];
     let posterLegacy = { report_hour: 9, live_card_interval_seconds: 60, wave_threshold: 8, wave_window_seconds: 60 };
 
@@ -7072,8 +7069,7 @@
 
         const chk = (id) => !!document.getElementById(id)?.checked;
         const showHour = isScheduled && chk('poster-task-strategy-report');
-        const hasMonitorCard = (isScheduled && chk('poster-task-strategy-live_card'))
-            || (isLiveCard && (chk('poster-task-strategy-live_overview') || chk('poster-task-strategy-live_traffic') || chk('poster-task-strategy-live_cluster')));
+        const hasMonitorCard = isLiveCard && chk('poster-task-strategy-live_overview');
         const hasLiveWave = isLiveCard && chk('poster-task-strategy-live_wave');
         const hasAnyLiveCard = hasMonitorCard || hasLiveWave;
         const showWaveParams = (!isScheduled && !isLiveCard && chk('poster-task-strategy-wave')) || hasLiveWave;
@@ -7099,7 +7095,9 @@
         setVal('poster-task-name-input', task ? task.name : '');
         setVal('poster-task-channel-input', task ? task.channel : '');
         setVal('poster-task-subchannel-input', task ? task.subchannel : '');
-        setVal('poster-task-type-select', task ? task.type : 'realtime');
+        const taskEvents = task ? (task.events || []) : [];
+        const isLegacyOnlyCard = !!(task && task.type === 'scheduled' && taskEvents.indexOf('live_card') >= 0 && taskEvents.indexOf('report') < 0);
+        setVal('poster-task-type-select', task ? (isLegacyOnlyCard ? 'live_card' : task.type) : 'realtime');
         setVal('poster-task-hour-input', task ? task.hour : posterLegacy.report_hour);
         setVal('poster-task-interval-input', task ? task.interval : posterLegacy.live_card_interval_seconds);
         setVal('poster-task-stale-input', task ? (task.stale_after ?? 0) : 0);
@@ -7108,8 +7106,9 @@
         setVal('poster-task-unpin-input', task ? (task.auto_unpin_after ?? 600) : 600);
         setChk('poster-task-notify-alert-toggle', task ? (task.notify_on_alert !== false) : true);
         setChk('poster-task-enabled-toggle', task ? task.enabled : true);
+        const mappedEvents = isLegacyOnlyCard ? ['live_overview'] : taskEvents;
         for (const key of POSTER_REALTIME.concat(POSTER_SCHEDULED, POSTER_LIVE_CARDS)) {
-            setChk('poster-task-strategy-' + key, !!(task && (task.events || []).indexOf(key) >= 0));
+            setChk('poster-task-strategy-' + key, mappedEvents.indexOf(key) >= 0);
         }
         togglePosterTaskStrategyFields();
         openPosterModal('modal-poster-task');

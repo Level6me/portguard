@@ -110,18 +110,19 @@ _EVENT_SWITCH = {
 TASK_TYPES = ("realtime", "scheduled", "live_card")
 _REALTIME_STRATEGIES = ("ban", "wave", "unban", "new_port", "c2", "ops", "cluster")
 _SCHEDULED_STRATEGIES = ("report", "live_card")
-_LIVE_CARD_STRATEGIES = ("live_overview", "live_wave", "live_traffic", "live_cluster")
-_ALL_LIVE_CARD_EVENTS = ("live_card",) + _LIVE_CARD_STRATEGIES
-TASK_STRATEGIES = _REALTIME_STRATEGIES + _SCHEDULED_STRATEGIES + _LIVE_CARD_STRATEGIES
+_LIVE_CARD_STRATEGIES = ("live_overview", "live_wave")
+_LEGACY_LIVE_CARD_ALIASES = ("live_card", "live_traffic", "live_cluster")
+_ALL_LIVE_CARD_EVENTS = _LIVE_CARD_STRATEGIES + _LEGACY_LIVE_CARD_ALIASES
+TASK_STRATEGIES = _REALTIME_STRATEGIES + _SCHEDULED_STRATEGIES + _LIVE_CARD_STRATEGIES + _LEGACY_LIVE_CARD_ALIASES
 _STRATEGY_LABELS = {
     "ban": "封禁告警", "wave": "攻击潮聚合", "unban": "人工解封",
     "new_port": "新增监听端口", "c2": "C2 失陷告警", "ops": "运维事件",
     "cluster": "集群与策略变更", "report": "每日安全日报",
-    "live_card": "安全概览实时卡",
-    "live_overview": "安全态势监控卡",
+    "live_card": "24H 安全态势总览卡",
+    "live_overview": "24H 安全态势总览卡",
     "live_wave": "攻击潮动态追踪卡",
-    "live_traffic": "流量与访问审计卡",
-    "live_cluster": "节点与集群健康卡",
+    "live_traffic": "流量与访问审计卡（已合并）",
+    "live_cluster": "节点与集群健康卡（已合并）",
 }
 
 
@@ -153,7 +154,7 @@ def normalize_tasks(raw, legacy=None):
             if not events:
                 continue
             if ttype == "live_card":
-                mapped = [("live_overview" if e == "live_card" else e) for e in events]
+                mapped = [("live_overview" if e in _LEGACY_LIVE_CARD_ALIASES else e) for e in events]
                 events = []
                 for e in mapped:
                     if e in _LIVE_CARD_STRATEGIES and e not in events:
@@ -1122,7 +1123,21 @@ def retract_removed_live_cards(old_pp, new_pp):
     new_pc = get_poster_config({"poster_push": new_pp}) if isinstance(new_pp, dict) else None
     if not old_pc:
         return 0
-    old_entries = _iter_live_card_entries(old_pc.get("tasks")) if old_pc.get("enabled") else []
+    old_entries = list(_iter_live_card_entries(old_pc.get("tasks"))) if old_pc.get("enabled") else []
+    # 兼容清理：旧配置中已合并的 live_traffic / live_cluster 卡片也一并纳入待撤回集合
+    if old_pc.get("enabled") and isinstance(old_pp.get("tasks"), list):
+        seen_old_keys = {ck for _, _, ck in old_entries}
+        for raw_task in old_pp.get("tasks"):
+            if not isinstance(raw_task, dict) or not raw_task.get("enabled"):
+                continue
+            if raw_task.get("type") != "live_card":
+                continue
+            for ev in (raw_task.get("events") or []):
+                if ev in ("live_traffic", "live_cluster"):
+                    ck = _task_card_key(raw_task, ev)
+                    if ck not in seen_old_keys:
+                        seen_old_keys.add(ck)
+                        old_entries.append((raw_task, ev, ck))
     if not old_entries:
         return 0
     new_keys = set()
@@ -1938,13 +1953,17 @@ def _stats_progress_and_html(stats, *, max_countries=4, title="今日威胁来�
     return progress, html_block
 
 
-def _build_live_overview_payload(pc, task=None, *, strategy="live_card", manual=False):
-    """模板 1：🛡️ 安全态势监控卡（与多维分析 24H 口径 100% 一致 + 状态跃迁提醒）。"""
+def _build_live_overview_payload(pc, task=None, *, strategy="live_overview", manual=False):
+    """模板 1：🛡️ 24H 安全态势总览卡（多维分析 24H 唯一常驻总览，融合 Web 异常与集群健康状态）。"""
     a24 = collect_analytics_24h()
     cfg = load_config()
     now = time.strftime("%H:%M:%S")
     node_name = str(cfg.get("node_name") or "本机节点")
     paused = bool(cfg.get("defense_paused"))
+    cs = cfg.get("cluster_sync") if isinstance(cfg.get("cluster_sync"), dict) else {}
+    nodes = [n for n in (cs.get("cluster_nodes") or []) if isinstance(n, dict)]
+    offline_nodes = [n for n in nodes if _is_cluster_node_offline(n)]
+    online_cnt = len(nodes) - len(offline_nodes)
     wave_th = _clamp_int((task or {}).get("threshold") or pc.get("wave_threshold"), 8, 2, 1000)
     now_ts = time.time()
     with _RECENT_BANS_LOCK:
@@ -1953,6 +1972,8 @@ def _build_live_overview_payload(pc, task=None, *, strategy="live_card", manual=
         c_state, c_label, c_tone, level = "error", "遭受高频攻击", "danger", "critical"
     elif paused:
         c_state, c_label, c_tone, level = "warning", "防御已暂停", "warning", "timeSensitive"
+    elif offline_nodes:
+        c_state, c_label, c_tone, level = "warning", "%d 个节点异常" % len(offline_nodes), "warning", "timeSensitive"
     else:
         c_state, c_label, c_tone, level = "live", "防护运行中", "success", "active"
 
@@ -1973,27 +1994,40 @@ def _build_live_overview_payload(pc, task=None, *, strategy="live_card", manual=
     pills = [(lv, cnt, _level_tone(lv)) for lv, cnt in (a24["level_counts"] or []) if cnt > 0]
     if a24["top_countries"] or pills:
         html_blocks.append(_html_bar_breakdown("近 24H Top 攻击来源", a24["top_countries"][:3], pills=pills, tone="accent"))
-    if a24["top_ports"]:
-        html_blocks.append(_html_bar_breakdown("近 24H Top 受攻击端口", a24["top_ports"][:3], tone="warning"))
+    top_ports = a24["top_ports"] or a24["top_probe_ports"]
+    if top_ports:
+        html_blocks.append(_html_bar_breakdown("近 24H Top 受攻击端口", top_ports[:3], tone="warning"))
+    if a24["top_paths"]:
+        html_blocks.append(_html_bar_breakdown("近 24H Top 异常 Web 路径", a24["top_paths"][:3], tone="danger"))
     if not html_blocks:
         html_blocks.append(_html_callout_banner("近 24H 暂无拦截记录", "当前防护运行正常，近 24 小时未触发恶意封禁。", tone="success"))
 
+    metrics = {
+        "probes": {"label": "24H 总探测", "value": str(a24["total_probes"]), "tone": "accent"},
+        "events": {"label": "24H 拦截", "value": str(a24["total_intercepted"]), "delta": delta_ev, "tone": "danger"},
+        "bans": {"label": "生效封禁", "value": str(a24["active_bans"]), "tone": "danger"},
+    }
+    if a24["total_web_requests"] > 0:
+        metrics["web"] = {
+            "label": "Web 异常/请求",
+            "value": "%d / %d" % (a24["abnormal_web_requests"], a24["total_web_requests"]),
+            "tone": "warning" if a24["abnormal_web_requests"] > 0 else "accent",
+        }
+    else:
+        metrics["ips"] = {"label": "独立攻击源", "value": str(a24["unique_attackers"]), "tone": "warning"}
+
+    cluster_seg = ("协同 %d/%d · " % (online_cnt, len(nodes))) if nodes else ""
     payload = build_payload(
-        "ops", "🛡️ PortGuard 安全态势（24H）", "",
-        subtitle="%s · %s · 多维分析 24H · %s" % (node_name, c_label, now),
-        summary="近 24H 探测 %d / 拦截 %d（%.1f%%）/ 攻击源 %d 个（%d 国家）" % (
+        "ops", "🛡️ PortGuard 24H 安全态势总览", "",
+        subtitle="%s · %s · %s多维分析 24H · %s" % (node_name, c_label, cluster_seg, now),
+        summary="近 24H 探测 %d / 拦截 %d（%.1f%%）/ 攻击源 %d 个 / 生效封禁 %d" % (
             a24["total_probes"], a24["total_intercepted"], a24["ban_rate"],
-            a24["unique_attackers"], a24["unique_countries"]),
+            a24["unique_attackers"], a24["active_bans"]),
         level=level, tone=c_tone, pc=pc,
-        metrics={
-            "probes": {"label": "24H 总探测", "value": str(a24["total_probes"]), "tone": "accent"},
-            "events": {"label": "24H 拦截", "value": str(a24["total_intercepted"]), "delta": delta_ev, "tone": "danger"},
-            "ips": {"label": "独立攻击源", "value": str(a24["unique_attackers"]), "tone": "warning"},
-            "bans": {"label": "生效封禁", "value": str(a24["active_bans"]), "tone": "danger"},
-        },
+        metrics=metrics,
         progress=progress,
         html_blocks=html_blocks,
-        footer="PortGuard · 多维分析 24H 实时卡",
+        footer="PortGuard · 24H 安全态势总览卡",
         card_key=card_key,
     )
     payload["notify"] = _should_notify_state_transition(card_key, c_state, task, manual=manual)
@@ -2347,7 +2381,7 @@ def _build_live_cluster_payload(pc, task, *, manual=False):
 
 
 def _build_live_card_payload(pc, task=None, strategy=None, *, manual=False):
-    """按模板策略生成对应 Poster 实时卡载荷，兼容旧版单概览实时卡。"""
+    """按模板策略生成对应 Poster 实时卡载荷（精简为总览卡 + 攻击潮追踪卡，兼容旧别名）。"""
     eff = strategy
     if not eff and isinstance(task, dict):
         evs = task.get("events") or []
@@ -2358,10 +2392,8 @@ def _build_live_card_payload(pc, task=None, strategy=None, *, manual=False):
     eff = eff or "live_card"
     if eff == "live_wave":
         return _build_live_wave_payload(pc, task, snap=None)
-    if eff == "live_traffic":
-        return _build_live_traffic_payload(pc, task, manual=manual)
-    if eff == "live_cluster":
-        return _build_live_cluster_payload(pc, task, manual=manual)
+    if eff in ("live_traffic", "live_cluster"):
+        eff = "live_overview"
     return _build_live_overview_payload(pc, task, strategy=eff, manual=manual)
 
 

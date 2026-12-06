@@ -699,12 +699,12 @@ class PosterTaskTests(unittest.TestCase):
         self.assertEqual(seen_idem[3][1], seen_idem[4][1])
         self.assertEqual(seen_idem[3][1], "portguard:fixed-msg")
 
-    def test_live_card_four_templates_state_transitions_and_hidden_ips(self):
-        # 1. normalize_tasks 正确支持 live_card 类型、4 类模板与扩展参数
+    def test_live_card_two_templates_state_transitions_and_hidden_ips(self):
+        # 1. normalize_tasks 正确支持 live_card 精简 2 类模板，并将旧版 live_card/live_traffic/live_cluster 自动归并去重
         tasks = pn.normalize_tasks([
             {
                 "id": "lc_all",
-                "name": "全套实时卡",
+                "name": "实时看板",
                 "type": "live_card",
                 "events": ["live_overview", "live_wave", "live_traffic", "live_cluster", "ban"],
                 "interval": 120,
@@ -712,10 +712,10 @@ class PosterTaskTests(unittest.TestCase):
                 "auto_unpin_after": 900,
                 "notify_on_alert": True,
             },
-            {"id": "lc_alias", "type": "live_card", "events": ["live_card"]},
+            {"id": "lc_alias", "type": "live_card", "events": ["live_card", "live_traffic"]},
         ])
         self.assertEqual(tasks[0]["type"], "live_card")
-        self.assertEqual(tasks[0]["events"], ["live_overview", "live_wave", "live_traffic", "live_cluster"])
+        self.assertEqual(tasks[0]["events"], ["live_overview", "live_wave"])
         self.assertEqual(tasks[0]["stale_after"], 360)
         self.assertEqual(tasks[0]["auto_unpin_after"], 900)
         self.assertEqual(tasks[1]["events"], ["live_overview"])
@@ -766,13 +766,12 @@ class PosterTaskTests(unittest.TestCase):
                 "trap_ports": [{"port": 22, "enabled": True}],
                 "cluster_sync": {"enabled": True, "cluster_nodes": [
                     {"ip": "203.0.113.50", "port": 9098, "remark": "节点A", "status": "在线"},
-                    {"ip": "203.0.113.51", "port": 9098, "remark": "节点B", "status": "离线超时"},
                 ]},
             }
             pn._LIVE_CARD_LAST_STATE.clear()
             with patch.object(pn, "get_db", side_effect=_get_db), \
                  patch.object(pn, "load_config", return_value=cfg_ok):
-                # Overview 按多维分析 24H 口径：计入 2 条近 24H 拦截（排除 30h 前与 hidden_ips），总探测=max(2, 2+1, 2)=3
+                # 24H 安全态势总览卡：融合端口探测、拦截、Web 异常与集群在线概览，排除 30h 前与 hidden_ips
                 ov1, ov_key = pn._build_live_card_payload(pc, tasks[0], strategy="live_overview")
                 self.assertEqual(ov_key, "portguard-live-overview:lc_all")
                 self.assertEqual(ov1["card_state"], "live")
@@ -781,9 +780,12 @@ class PosterTaskTests(unittest.TestCase):
                 ov_metrics = {m["key"]: m["value"] for m in ov1["blocks"][0]["items"]}
                 self.assertEqual(ov_metrics["probes"], "3")
                 self.assertEqual(ov_metrics["events"], "2")
-                self.assertEqual(ov_metrics["ips"], "2")
                 self.assertEqual(ov_metrics["bans"], "1")
+                self.assertEqual(ov_metrics["web"], "1 / 1")
                 self.assertIn("24H", ov1["subtitle"])
+                self.assertIn("协同 1/1", ov1["subtitle"])
+                self.assertIn("/.env", str(ov1["blocks"]))
+                self.assertNotIn("/.git", str(ov1["blocks"]))
 
                 # 切换到暂停态：首次异常跃迁 notify=True，连续第二次保持静默 notify=False
                 cfg_paused = dict(cfg_ok, defense_paused=True)
@@ -794,24 +796,22 @@ class PosterTaskTests(unittest.TestCase):
                 self.assertTrue(ov2["notify"])
                 self.assertFalse(ov3["notify"])
 
-                # Traffic 实时卡按多维分析 24H 口径：/.env 即便 200 也算异常请求，排除 hidden_ips 后 web_total=1, web_abn=1, port_probes=3, port_inter=2
-                tr, tr_key = pn._build_live_card_payload(pc, tasks[0], strategy="live_traffic")
-                self.assertEqual(tr_key, "portguard-live-traffic:lc_all")
-                tr_metrics = {m["key"]: m["value"] for m in tr["blocks"][0]["items"]}
-                self.assertEqual(tr_metrics["web_total"], "1")
-                self.assertEqual(tr_metrics["web_abn"], "1")
-                self.assertEqual(tr_metrics["port_probes"], "3")
-                self.assertEqual(tr_metrics["port_inter"], "2")
-                self.assertIn("/.env", str(tr["blocks"]))
-                self.assertNotIn("/.git", str(tr["blocks"]))
+                # 恢复正常后再出现集群节点离线：状态跃迁到 warning 并触发提醒
+                pn._LIVE_CARD_LAST_STATE[ov_key] = "live"
+                cfg_offline = dict(cfg_ok, cluster_sync={"enabled": True, "cluster_nodes": [
+                    {"ip": "203.0.113.50", "port": 9098, "remark": "节点A", "status": "在线"},
+                    {"ip": "203.0.113.51", "port": 9098, "remark": "节点B", "status": "离线超时"},
+                ]})
+                with patch.object(pn, "load_config", return_value=cfg_offline):
+                    ov4, _ = pn._build_live_card_payload(pc, tasks[0], strategy="live_overview")
+                self.assertEqual(ov4["card_state"], "warning")
+                self.assertTrue(ov4["notify"])
+                self.assertIn("协同 1/2", ov4["subtitle"])
 
-                # Cluster 实时卡检测到 1 个离线节点 -> warning + 首次跃迁 notify=True
-                cl, cl_key = pn._build_live_card_payload(pc, tasks[0], strategy="live_cluster")
-                self.assertEqual(cl_key, "portguard-live-cluster:lc_all")
-                self.assertEqual(cl["card_state"], "warning")
-                self.assertTrue(cl["notify"])
-                cl_metrics = {m["key"]: m["value"] for m in cl["blocks"][0]["items"]}
-                self.assertEqual(cl_metrics["nodes"], "1 / 2")
+                # 旧版策略名 live_traffic / live_cluster 兼容路由到 24H 安全态势总览卡
+                ov_compat, compat_key = pn._build_live_card_payload(pc, tasks[0], strategy="live_traffic")
+                self.assertEqual(compat_key, "portguard-live-overview:lc_all")
+                self.assertEqual(ov_compat["title"], ov1["title"])
         finally:
             try:
                 os.unlink(db_path)
