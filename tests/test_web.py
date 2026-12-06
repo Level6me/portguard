@@ -295,5 +295,56 @@ class WebRoutesTest(unittest.TestCase):
         )
         self.assertEqual(infer_whitelist_source_node({"ip": "10.0.0.0/8", "remark": "私网 A 类地址"}, "本机"), "系统默认")
 
+    def test_poster_settings_post_preserves_key_and_reports_warning(self):
+        from controllers import settings_controller as setc
+        from core import poster_notify as pn
+
+        saved_cfgs = []
+        base_cfg = {
+            "poster_push": {
+                "enabled": False,
+                "base_url": "http://127.0.0.1:8095",
+                "push_key": "pst_keep_secret",
+                "allow_private_endpoint": True,
+                "channel": "portguard",
+                "tasks": [],
+            }
+        }
+        with mock.patch.object(setc, "load_config", return_value=json.loads(json.dumps(base_cfg))), \
+             mock.patch.object(setc, "save_config", side_effect=lambda c: saved_cfgs.append(json.loads(json.dumps(c)))), \
+             mock.patch.object(pn, "notify_ops", return_value=False):
+            req = MockRequest()
+            dispatch_post(req, urlparse("/api/settings"), {
+                "poster_push": {
+                    "enabled": True,
+                    "base_url": "http://127.0.0.1:8095",
+                    "push_key": "",
+                    "allow_private_endpoint": True,
+                    "tasks": [],
+                }
+            })
+            self.assertTrue(req.sent_json["success"])
+            self.assertTrue(req.sent_json.get("poster_enabled"))
+            self.assertNotIn("poster_warning", req.sent_json)
+            self.assertEqual(saved_cfgs[-1]["poster_push"]["push_key"], "pst_keep_secret")
+
+        # 若既无旧密钥又未填新密钥，启用时必须自动回落为未启用并附带 poster_warning
+        empty_cfg = {"poster_push": {"enabled": False, "base_url": "http://127.0.0.1:8095", "push_key": "", "allow_private_endpoint": True}}
+        with mock.patch.object(setc, "load_config", return_value=json.loads(json.dumps(empty_cfg))), \
+             mock.patch.object(setc, "save_config", side_effect=lambda c: saved_cfgs.append(json.loads(json.dumps(c)))), \
+             mock.patch.object(pn, "notify_ops", return_value=False):
+            req2 = MockRequest()
+            dispatch_post(req2, urlparse("/api/settings"), {
+                "poster_push": {
+                    "enabled": True,
+                    "base_url": "http://127.0.0.1:8095",
+                    "push_key": "",
+                    "allow_private_endpoint": True,
+                }
+            })
+            self.assertTrue(req2.sent_json["success"])
+            self.assertFalse(req2.sent_json.get("poster_enabled"))
+            self.assertIn("Push Key", req2.sent_json.get("poster_warning", ""))
+
 if __name__ == "__main__":
     unittest.main()

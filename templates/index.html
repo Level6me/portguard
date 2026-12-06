@@ -1942,9 +1942,10 @@
                                 <span style="font-size: 11px; color: var(--text-sec); line-height: 1.5;">
                                     服务器地址与密钥在弹窗中单独配置；下方以任务列表管理推送策略，实时事件立即推送，周期任务按时汇总。
                                 </span>
+                                <span id="poster-endpoint-summary" style="font-size: 11px; color: var(--accent); margin-top: 2px;"></span>
                             </div>
                             <label style="font-size: 12px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                                <input type="checkbox" id="poster-enabled-toggle" onchange="togglePosterUI()" style="transform: scale(1.2); cursor: pointer;">
+                                <input type="checkbox" id="poster-enabled-toggle" onchange="onPosterEnabledToggle()" style="transform: scale(1.2); cursor: pointer;">
                                 <span>启用 Poster 推送</span>
                             </label>
                         </div>
@@ -2158,24 +2159,24 @@
         <div class="form-group">
             <label class="form-label">推送策略（可多选）</label>
             <div id="poster-task-strategies-realtime" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-ban" style="accent-color:var(--accent);">封禁告警</label>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-wave" style="accent-color:var(--accent);">攻击潮聚合</label>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-unban" style="accent-color:var(--accent);">人工解封</label>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-new_port" style="accent-color:var(--accent);">新增监听端口</label>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-c2" style="accent-color:var(--accent);">C2 失陷告警</label>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-ops" style="accent-color:var(--accent);">运维事件</label>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-cluster" style="accent-color:var(--accent);">集群与策略变更</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-ban" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">封禁告警</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-wave" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">攻击潮聚合</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-unban" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">人工解封</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-new_port" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">新增监听端口</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-c2" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">C2 失陷告警</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-ops" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">运维事件</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-cluster" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">集群与策略变更</label>
             </div>
             <div id="poster-task-strategies-scheduled" style="display: none; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-report" style="accent-color:var(--accent);">每日安全日报</label>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_card" style="accent-color:var(--accent);">安全概览实时卡</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-report" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">每日安全日报</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_card" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">安全概览实时卡</label>
             </div>
         </div>
-        <div id="poster-task-params" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
-            <div><label class="form-label" style="font-size:11px;">日报发送小时 (0-23)</label><input type="number" class="form-control" id="poster-task-hour-input" min="0" max="23" value="9"></div>
-            <div><label class="form-label" style="font-size:11px;">实时卡刷新（秒）</label><input type="number" class="form-control" id="poster-task-interval-input" min="30" max="86400" value="60"></div>
-            <div><label class="form-label" style="font-size:11px;">攻击潮阈值（次）</label><input type="number" class="form-control" id="poster-task-threshold-input" min="2" max="1000" value="8"></div>
-            <div><label class="form-label" style="font-size:11px;">攻击潮窗口（秒）</label><input type="number" class="form-control" id="poster-task-window-input" min="5" max="86400" value="60"></div>
+        <div id="poster-task-params" style="display: none; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
+            <div id="poster-param-hour"><label class="form-label" style="font-size:11px;">日报发送小时 (0-23)</label><input type="number" class="form-control" id="poster-task-hour-input" min="0" max="23" value="9"></div>
+            <div id="poster-param-interval"><label class="form-label" style="font-size:11px;">实时卡刷新（秒）</label><input type="number" class="form-control" id="poster-task-interval-input" min="30" max="86400" value="60"></div>
+            <div id="poster-param-threshold"><label class="form-label" style="font-size:11px;">攻击潮阈值（IP数）</label><input type="number" class="form-control" id="poster-task-threshold-input" min="2" max="1000" value="8"></div>
+            <div id="poster-param-window"><label class="form-label" style="font-size:11px;">攻击潮窗口（秒）</label><input type="number" class="form-control" id="poster-task-window-input" min="5" max="86400" value="60"></div>
         </div>
         <div class="form-group" style="margin-top: 12px;">
             <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-enabled-toggle" checked style="accent-color:var(--accent);">启用此任务</label>
@@ -6949,6 +6950,53 @@
             badge.style.color = enabled ? '' : 'var(--text-sec)';
             badge.innerText = enabled ? '🟢 已启用' : '未启用';
         }
+        const summary = document.getElementById('poster-endpoint-summary');
+        if (summary) {
+            const url = document.getElementById('poster-server-url-input')?.value.trim() || '';
+            const ch = document.getElementById('poster-server-channel-input')?.value.trim() || 'portguard';
+            const sub = document.getElementById('poster-server-subchannel-input')?.value.trim() || '';
+            const target = ch + (sub ? '.' + sub : '');
+            summary.textContent = url ? ('服务器：' + url + ' · 默认频道：' + target) : '尚未配置 Poster 服务器地址';
+        }
+    }
+
+    async function onPosterEnabledToggle() {
+        const toggle = document.getElementById('poster-enabled-toggle');
+        const wantEnable = !!toggle?.checked;
+        togglePosterUI();
+        const pp = readPosterForm();
+        if (wantEnable && !pp.base_url) {
+            if (toggle) toggle.checked = false;
+            togglePosterUI();
+            showToast('请先配置 Poster 服务地址与 Push Key', '⚠️');
+            openPosterServerModal();
+            return;
+        }
+        if (wantEnable && !pp.push_key) {
+            if (toggle) toggle.checked = false;
+            togglePosterUI();
+            showToast('请先配置 Poster Push Key', '⚠️');
+            openPosterServerModal();
+            return;
+        }
+        try {
+            const res = await fetch('/api/settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ poster_push: pp })
+            });
+            const data = await res.json();
+            const hasWarn = !!(data && data.poster_warning);
+            if (data.success && !hasWarn) {
+                showToast(wantEnable ? 'Poster 推送已启用并生效' : 'Poster 推送已停用', wantEnable ? '🟢' : '⏸️');
+            } else {
+                showToast(data.msg || 'Poster 开关保存失败', '⚠️');
+            }
+        } catch (e) {
+            showToast('保存异常: ' + e, '⚠️');
+        } finally {
+            loadSystemSettings();
+        }
     }
 
     function renderPosterTasksTable() {
@@ -6990,10 +7038,25 @@
 
     function togglePosterTaskStrategyFields() {
         const type = document.getElementById('poster-task-type-select')?.value || 'realtime';
+        const isScheduled = type === 'scheduled';
         const rt = document.getElementById('poster-task-strategies-realtime');
         const sc = document.getElementById('poster-task-strategies-scheduled');
-        if (rt) rt.style.display = type === 'realtime' ? 'grid' : 'none';
-        if (sc) sc.style.display = type === 'scheduled' ? 'grid' : 'none';
+        if (rt) rt.style.display = isScheduled ? 'none' : 'grid';
+        if (sc) sc.style.display = isScheduled ? 'grid' : 'none';
+
+        const chk = (id) => !!document.getElementById(id)?.checked;
+        const showHour = isScheduled && chk('poster-task-strategy-report');
+        const showInterval = isScheduled && chk('poster-task-strategy-live_card');
+        const showWave = !isScheduled && chk('poster-task-strategy-wave');
+
+        const setDisp = (id, show) => { const el = document.getElementById(id); if (el) el.style.display = show ? 'block' : 'none'; };
+        setDisp('poster-param-hour', showHour);
+        setDisp('poster-param-interval', showInterval);
+        setDisp('poster-param-threshold', showWave);
+        setDisp('poster-param-window', showWave);
+
+        const paramsBox = document.getElementById('poster-task-params');
+        if (paramsBox) paramsBox.style.display = (showHour || showInterval || showWave) ? 'grid' : 'none';
     }
 
     function openPosterTaskModal(id) {
@@ -7089,7 +7152,9 @@
                 body: JSON.stringify({ poster_push: pp })
             });
             const data = await res.json();
-            showToast(data.success ? (data.msg || '推送任务已保存') : (data.msg || '保存失败'), data.success ? '🎉' : '⚠️');
+            const hasWarn = !!(data && data.poster_warning);
+            showToast(data.success ? (data.msg || '推送任务已保存') : (data.msg || '保存失败'), (data.success && !hasWarn) ? '🎉' : '⚠️');
+            loadSystemSettings();
         } catch (e) {
             showToast('保存异常: ' + e, '⚠️');
         }
@@ -7111,9 +7176,10 @@
                 body: JSON.stringify({ poster_push: pp })
             });
             const data = await res.json();
+            const hasWarn = !!(data && data.poster_warning);
             if (data.success) {
-                showToast(data.msg || 'Poster 服务器配置已保存', '🎉');
-                closePosterModal('modal-poster-server');
+                showToast(data.msg || 'Poster 服务器配置已保存', hasWarn ? '⚠️' : '🎉');
+                if (!hasWarn) closePosterModal('modal-poster-server');
                 loadSystemSettings();
             } else {
                 showToast(data.msg || '保存失败', '⚠️');

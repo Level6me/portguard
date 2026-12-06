@@ -396,6 +396,222 @@ class PosterTaskTests(unittest.TestCase):
         self.assertIn("已推送到 portguard", result["msg"])
         self.assertNotIn("测试", result["msg"])
 
+    def test_disabled_or_empty_tasks_never_fall_back_to_legacy_defaults(self):
+        cfg_disabled = {
+            "poster_push": {
+                "enabled": True,
+                "base_url": "https://poster.example.com",
+                "push_key": "pst_key",
+                "channel": "portguard",
+                "notify_ban": True,
+                "notify_ops": True,
+                "tasks": [
+                    {"id": "t1", "name": "停用封禁", "type": "realtime", "events": ["ban"], "enabled": False}
+                ],
+            }
+        }
+        cfg_empty = {
+            "poster_push": {
+                "enabled": True,
+                "base_url": "https://poster.example.com",
+                "push_key": "pst_key",
+                "notify_ban": True,
+                "notify_wave": True,
+                "tasks": [],
+            }
+        }
+        with patch.object(pn, "_dispatch_async", return_value=True) as disp:
+            self.assertFalse(pn.notify("ban", "测试封禁", cfg=cfg_disabled))
+            self.assertFalse(pn.notify("ops", "未订阅运维", cfg=cfg_disabled))
+            self.assertFalse(pn.notify("ban", "空任务封禁", cfg=cfg_empty))
+        self.assertFalse(disp.called)
+
+    def test_update_live_card_releases_semaphore_over_many_runs(self):
+        cfg = {
+            "poster_push": {
+                "enabled": True,
+                "base_url": "https://poster.example.com",
+                "push_key": "pst_key",
+                "channel": "portguard",
+                "tasks": [{"id": "lc1", "type": "scheduled", "events": ["live_card"], "enabled": True}],
+            }
+        }
+        fake = FakeClient()
+        threads = []
+        real_thread = pn.threading.Thread
+
+        def _track_thread(*args, **kwargs):
+            t = real_thread(*args, **kwargs)
+            threads.append(t)
+            return t
+
+        with patch.object(pn, "validate_endpoint", return_value=(True, "")), \
+             patch.object(pn, "_build_client", return_value=fake), \
+             patch.object(pn.threading, "Thread", side_effect=_track_thread):
+            for _ in range(pn._MAX_CONCURRENT + 4):
+                ok = pn.update_live_card(cfg, cfg["poster_push"]["tasks"][0])
+                self.assertTrue(ok)
+                threads[-1].join(timeout=2)
+        self.assertEqual(len(fake.cards), pn._MAX_CONCURRENT + 4)
+
+    def test_live_card_tick_respects_per_task_interval_with_real_config(self):
+        cfg = {
+            "poster_push": {
+                "enabled": True,
+                "base_url": "https://poster.example.com",
+                "push_key": "pst_key",
+                "channel": "portguard",
+                "tasks": [
+                    {"id": "fast", "type": "scheduled", "events": ["live_card"], "enabled": True, "interval": 60, "channel": "ch-fast"},
+                    {"id": "slow", "type": "scheduled", "events": ["live_card"], "enabled": True, "interval": 300, "channel": "ch-slow"},
+                ],
+            }
+        }
+        pn._LIVE_CARD_LAST_RUN.clear()
+        sent = []
+        fake = FakeClient()
+
+        def _fake_upsert(key, payload):
+            sent.append((key, payload.get("channel")))
+            return {"ok": True}
+
+        fake.upsert_live_card = _fake_upsert
+        threads = []
+        real_thread = pn.threading.Thread
+
+        def _track(*args, **kwargs):
+            t = real_thread(*args, **kwargs)
+            threads.append(t)
+            return t
+
+        with patch("core.db.load_config", return_value=cfg), \
+             patch.object(pn, "validate_endpoint", return_value=(True, "")), \
+             patch.object(pn, "_build_client", return_value=fake), \
+             patch.object(pn.threading, "Thread", side_effect=_track):
+            pn._run_live_card_tick(now_mono=1000.0)
+            for t in threads:
+                t.join(timeout=2)
+            threads.clear()
+            self.assertEqual(len(sent), 2)
+
+            # 60s 后仅 fast 任务到期，slow 任务不触发
+            pn._run_live_card_tick(now_mono=1060.0)
+            for t in threads:
+                t.join(timeout=2)
+            threads.clear()
+            self.assertEqual(len(sent), 3)
+            self.assertEqual(sent[-1], ("portguard-security-overview:fast", "ch-fast"))
+
+            # 300s 后两个任务都再次到期
+            pn._run_live_card_tick(now_mono=1300.0)
+            for t in threads:
+                t.join(timeout=2)
+            self.assertEqual(len(sent), 5)
+
+    def test_daily_report_tick_marks_sent_only_after_delivery_and_supports_hour_zero(self):
+        # hour=0 不应被误解析成 9
+        pc_zero = {"enabled": True, "notify_report": True, "report_hour": 0}
+        today = time.strftime("%Y-%m-%d")
+        self.assertTrue(pn.should_send_daily_report(pc_zero, today=today, sent_date=""))
+
+        cfg = {
+            "poster_push": {
+                "enabled": True,
+                "base_url": "https://poster.example.com",
+                "push_key": "pst_key",
+                "channel": "portguard",
+                "tasks": [
+                    {"id": "rep0", "type": "scheduled", "events": ["report"], "enabled": True, "hour": 0, "channel": "daily"}
+                ],
+            }
+        }
+        marked = []
+        with patch("core.db.load_config", return_value=cfg), \
+             patch.object(pn, "get_report_sent_date", return_value=""), \
+             patch.object(pn, "mark_report_sent", side_effect=lambda d, k=None: marked.append((d, k)) or True), \
+             patch.object(pn, "_send_sync", return_value=(False, "HTTP 500")):
+            self.assertEqual(pn._run_daily_report_tick(today=today), 0)
+            self.assertEqual(marked, [])
+
+        with patch("core.db.load_config", return_value=cfg), \
+             patch.object(pn, "get_report_sent_date", return_value=""), \
+             patch.object(pn, "mark_report_sent", side_effect=lambda d, k=None: marked.append((d, k)) or True), \
+             patch.object(pn, "_send_sync", return_value=(True, "ok")) as send_mock:
+            self.assertEqual(pn._run_daily_report_tick(today=today), 1)
+            self.assertEqual(marked, [(today, "daily_report_date:rep0")])
+            self.assertEqual(send_mock.call_args[0][0]["channel"], "daily")
+
+    def test_notify_new_port_and_ops_trap_ports_and_c2_cooldown(self):
+        cfg = {
+            "trap_ports": [
+                {"port": 22, "enabled": True},
+                {"port": 23, "enabled": True},
+                {"port": 8888, "enabled": False},
+            ],
+            "poster_push": {
+                "enabled": True,
+                "base_url": "https://poster.example.com",
+                "push_key": "pst_key",
+                "channel": "portguard",
+                "tasks": [
+                    {"id": "rt1", "type": "realtime", "events": ["new_port", "c2"], "enabled": True}
+                ],
+            },
+        }
+        captured = []
+        with patch.object(pn, "_dispatch_async", side_effect=lambda p, pc: captured.append(p) or True):
+            self.assertTrue(pn.notify_new_port(8080, "HTTP", process="nginx", pid=42, cfg=cfg))
+            self.assertIn("nginx", captured[-1]["body"])
+            self.assertTrue(pn.notify_new_port(8081, "API", proc_name="gunicorn", pid=99, cfg=cfg))
+            self.assertIn("gunicorn", captured[-1]["body"])
+
+            pn._C2_LAST_FP = ""
+            pn._C2_LAST_TS = 0.0
+            alerts = [{"remote_ip": "198.51.100.5", "local_port": 443, "direction": "OUTBOUND", "pid": 100, "process": "curl", "reason": "test"}]
+            self.assertTrue(pn.notify_c2(alerts, cfg=cfg))
+            self.assertFalse(pn.notify_c2(alerts, cfg=cfg))
+            self.assertTrue(pn.notify_c2(alerts, cfg=cfg, force=True))
+
+        with patch.object(pn, "load_config", return_value=cfg):
+            payload, err = pn._build_task_payload("ops", cfg["poster_push"], {})
+        self.assertEqual(err, "")
+        metrics_block = [b for b in payload["blocks"] if b["type"] == "metrics"][0]
+        traps_metric = [m for m in metrics_block["items"] if m["key"] == "traps"][0]
+        self.assertEqual(traps_metric["value"], "2")
+
+    def test_wave_per_task_threshold_distinct_ips_and_timeline_format(self):
+        cfg = {
+            "poster_push": {
+                "enabled": True,
+                "base_url": "https://poster.example.com",
+                "push_key": "pst_key",
+                "channel": "portguard",
+                "tasks": [
+                    {"id": "w_low", "type": "realtime", "events": ["wave"], "enabled": True, "channel": "low", "threshold": 2, "window": 60},
+                    {"id": "w_high", "type": "realtime", "events": ["wave"], "enabled": True, "channel": "high", "threshold": 4, "window": 60},
+                ],
+            }
+        }
+        pn._RECENT_BANS.clear()
+        pn._LAST_WAVE_TS_BY_TASK.clear()
+        sent = []
+        sample_rows = [
+            {"ip": "203.0.113.1", "port": 22, "level": "高危", "attack_time": "2026-12-06 09:00:01", "timestamp": 1796518801},
+            {"ip": "203.0.113.2", "port": 22, "level": "高危", "attack_time": "2026-12-06 09:00:02", "timestamp": 1796518802},
+        ]
+        with patch.object(pn, "_query_all", return_value=sample_rows), \
+             patch.object(pn, "_dispatch_async", side_effect=lambda p, pc: sent.append(p) or True):
+            # 同一 IP 两次不应触发阈值 2
+            pn._record_ban("203.0.113.1", cfg=cfg)
+            pn._record_ban("203.0.113.1", cfg=cfg)
+            self.assertEqual(len(sent), 0)
+            # 第二个不同 IP 仅触发 w_low，不触发 w_high
+            pn._record_ban("203.0.113.2", cfg=cfg)
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(sent[0]["channel"], "low")
+            tl_block = [b for b in sent[0]["blocks"] if b["type"] == "timeline"][0]
+            self.assertEqual(tl_block["items"][0]["time"], "2026-12-06 09:00:01")
+
 
 if __name__ == "__main__":
     unittest.main()

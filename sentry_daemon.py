@@ -1464,7 +1464,7 @@ def check_and_sync_new_listen_ports():
                     print(f"[PortGuard Sentry] 飞书告警通知分发异常: {e}")
                 try:
                     from core.poster_notify import notify_new_port as poster_notify_new_port
-                    poster_notify_new_port(p, display_name, proc_name=proc_name, pid=pid,
+                    poster_notify_new_port(p, display_name, process=proc_name, pid=pid,
                                            action="自动纳管放行", cfg=cfg)
                 except Exception:
                     pass

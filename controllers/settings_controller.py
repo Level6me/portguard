@@ -154,6 +154,12 @@ def handle_defense_toggle(req, parsed, req_data):
         init_firewall_ipset()
         msg = "PortGuard 防御拦截已恢复（安全防护与实时阻断已重新生效）。"
 
+    try:
+        from core.poster_notify import notify_ops as poster_notify_ops
+        poster_notify_ops("防御状态变更", "已暂停防御拦截" if is_paused else "已恢复防御拦截")
+    except Exception:
+        pass
+
     req._send_json({"success": True, "paused": is_paused, "msg": msg})
     return
 
@@ -287,9 +293,9 @@ def handle_settings_post(req, parsed, req_data):
                 pp_dict["tasks"] = normalize_tasks(incoming_pp["tasks"])
             except Exception:
                 pp_dict["tasks"] = []
-        # Push Key 为脱敏掩码时保留旧值
+        # Push Key 为空或脱敏掩码时保留旧值（与 feishu_bot / cluster_sync 保持一致）
         incoming_key = str(pp_dict.get("push_key") or "").strip()
-        if incoming_key and all(ch == "*" for ch in incoming_key):
+        if not incoming_key or all(ch == "*" for ch in incoming_key):
             pp_dict["push_key"] = str(old_pp.get("push_key") or "").strip()
         pp_dict["enabled"] = bool(incoming_pp.get("enabled", False))
         if pp_dict["enabled"]:
@@ -299,6 +305,9 @@ def handle_settings_post(req, parsed, req_data):
                 if not ok:
                     pp_dict["enabled"] = False
                     poster_warning = "（Poster 未启用：" + err + "）"
+                elif not str(pp_dict.get("push_key") or "").strip():
+                    pp_dict["enabled"] = False
+                    poster_warning = "（Poster 未启用：未配置 Poster Push Key）"
             except Exception:
                 pp_dict["enabled"] = False
         for key in ("live_card_interval_seconds", "report_hour", "wave_threshold", "wave_window_seconds"):
@@ -312,7 +321,12 @@ def handle_settings_post(req, parsed, req_data):
         poster_notify_ops("防御策略变更", "全局设置已通过控制台保存并即时生效")
     except Exception:
         pass
-    req._send_json({"success": True, "msg": "系统防御设置已成功保存并立即生效！" + poster_warning})
+    resp = {"success": True, "msg": "系统防御设置已成功保存并立即生效！" + poster_warning}
+    if "poster_push" in cfg and isinstance(cfg["poster_push"], dict):
+        resp["poster_enabled"] = bool(cfg["poster_push"].get("enabled", False))
+    if poster_warning:
+        resp["poster_warning"] = poster_warning
+    req._send_json(resp)
     return
 
 

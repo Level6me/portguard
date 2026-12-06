@@ -39,6 +39,14 @@ _LAST_REPORT_DATE = ""
 _RECENT_BANS = deque(maxlen=512)
 _RECENT_BANS_LOCK = threading.Lock()
 _LAST_WAVE_TS = 0.0
+_LAST_WAVE_TS_BY_TASK = {}
+
+_LIVE_CARD_LAST_RUN = {}
+
+_C2_COOLDOWN_SECONDS = 300.0
+_C2_LAST_LOCK = threading.Lock()
+_C2_LAST_FP = ""
+_C2_LAST_TS = 0.0
 
 # 事件名 -> 配置开关
 _EVENT_SWITCH = {
@@ -201,6 +209,10 @@ def get_poster_config(cfg=None):
         "tasks": [],
     }
     raw = cfg.get("poster_push") if isinstance(cfg, dict) else None
+    if not isinstance(raw, dict) and isinstance(cfg, dict):
+        # 兼容直接传入内层 poster_push 字典的调用方（空字典 {} 仍走默认禁用）
+        if any(k in cfg for k in ("enabled", "base_url", "push_key", "tasks", "channel", "notify_report", "live_card_enabled")):
+            raw = cfg
     if not isinstance(raw, dict):
         defaults["tasks"] = normalize_tasks(None, defaults)
         return defaults
@@ -342,7 +354,7 @@ def build_payload(event, title, body="", *, level=None, tone=None, metrics=None,
     pc = pc or get_poster_config()
     level = _canonical_level(level or _level_of(event if event == "c2" else title))
     payload = {
-        "channel": str(pc.get("channel") or "portguard").strip() or "portguard",
+        "channel": _safe_slug(pc.get("channel"), 48, allow_slash=True) or "portguard",
         "thread": _event_thread(event),
         "title": str(title)[:300],
         "subtitle": str(subtitle or "")[:300],
@@ -459,7 +471,11 @@ def _dispatch_async(payload, pc):
             pass
         finally:
             _SEMA.release()
-    threading.Thread(target=_runner, daemon=True, name="PosterPush").start()
+    try:
+        threading.Thread(target=_runner, daemon=True, name="PosterPush").start()
+    except Exception:
+        _SEMA.release()
+        return False
     return True
 
 
@@ -473,15 +489,20 @@ def _send_event(event, title, body="", pc=None, **kwargs):
 def notify(event, title, body="", **kwargs):
     """异步推送一个事件。
 
-    若配置了推送任务，则分发给所有匹配该事件的启用中实时任务；
-    未配置任务时回退到旧版事件开关，保证升级前后行为一致。
+    - 若配置采用任务模式（pc["tasks"] 为 list，含空列表或已停用任务），
+      则严格只分发给匹配该事件的启用中实时任务，绝不回退到旧版默认开关；
+    - 仅当旧版/极简配置不含 tasks 列表时，才回退到旧版事件开关。
     """
     pc = get_poster_config(kwargs.pop("cfg", None))
     if not pc.get("enabled"):
         return False
-    tasks = [t for t in (pc.get("tasks") or [])
-             if t.get("enabled") and t.get("type") == "realtime" and event in t.get("events", [])]
-    if tasks:
+    raw_tasks = pc.get("tasks")
+    if isinstance(raw_tasks, list):
+        tasks = [t for t in raw_tasks
+                 if isinstance(t, dict) and t.get("enabled")
+                 and t.get("type") == "realtime" and event in (t.get("events") or [])]
+        if not tasks:
+            return False
         dispatched = False
         for task in tasks:
             try:
@@ -639,7 +660,7 @@ def _build_task_payload(event, pc, task):
             progress={"label": "攻击潮阈值进度", "status": "%d / %d IP" % (ip_count, threshold),
                       "percent": percent, "tone": "danger"},
             timeline=[{
-                "time": r.get("timestamp") or now_text,
+                "time": r.get("attack_time") or now_text,
                 "title": str(r.get("ip") or "未知 IP"),
                 "text": "端口 %s · %s" % (r.get("port") or "-", r.get("level") or "-"),
                 "tone": "danger",
@@ -748,7 +769,8 @@ def _build_task_payload(event, pc, task):
     if event in ("ops", "cluster"):
         cfg = load_config()
         if event == "ops":
-            traps = cfg.get("traps") or []
+            raw_traps = cfg.get("trap_ports") if isinstance(cfg.get("trap_ports"), list) else (cfg.get("traps") or [])
+            traps = [t for t in raw_traps if not isinstance(t, dict) or t.get("enabled", True)]
             paused = bool(cfg.get("defense_paused"))
             md = "### 当前运维态势\n\n" + _md_table(
                 ["项目", "内容"],
@@ -892,28 +914,53 @@ def notify_ban(ip, reason="", level="", port=0, country="", category="", cfg=Non
 
 def _record_ban(ip, cfg=None):
     pc = get_poster_config(cfg)
+    if not pc.get("enabled"):
+        return
     now = time.time()
+    raw_tasks = pc.get("tasks")
+    to_fire_tasks = []
+    fire_legacy = None
+
     with _RECENT_BANS_LOCK:
         _RECENT_BANS.append((now, str(ip)))
-        wave_tasks = [t for t in (pc.get("tasks") or [])
-                      if t.get("enabled") and "wave" in t.get("events", [])]
-        if wave_tasks:
-            window = _clamp_int(wave_tasks[0].get("window"), 60, 5, 86400)
-            threshold = _clamp_int(wave_tasks[0].get("threshold"), 8, 2, 1000)
-        else:
+        if isinstance(raw_tasks, list):
+            wave_tasks = [t for t in raw_tasks
+                          if isinstance(t, dict) and t.get("enabled")
+                          and t.get("type") == "realtime" and "wave" in (t.get("events") or [])]
+            for task in wave_tasks:
+                tid = str(task.get("id") or "wave")
+                window = _clamp_int(task.get("window"), 60, 5, 86400)
+                threshold = _clamp_int(task.get("threshold"), 8, 2, 1000)
+                recent_ips = {x[1] for x in _RECENT_BANS if now - x[0] <= window}
+                last_ts = _LAST_WAVE_TS_BY_TASK.get(tid, 0.0)
+                if len(recent_ips) >= threshold and now - last_ts >= window:
+                    _LAST_WAVE_TS_BY_TASK[tid] = now
+                    to_fire_tasks.append((task, len(recent_ips), window, threshold))
+        elif pc.get("notify_wave"):
             window = max(5, int(pc.get("wave_window_seconds") or 60))
             threshold = max(2, int(pc.get("wave_threshold") or 8))
-        recent = [x for x in _RECENT_BANS if now - x[0] <= window]
-        global _LAST_WAVE_TS
-        if len(recent) >= threshold and now - _LAST_WAVE_TS >= window:
-            _LAST_WAVE_TS = now
-            notify_wave(len(recent), window, cfg=cfg, threshold=threshold)
+            recent_ips = {x[1] for x in _RECENT_BANS if now - x[0] <= window}
+            global _LAST_WAVE_TS
+            if len(recent_ips) >= threshold and now - _LAST_WAVE_TS >= window:
+                _LAST_WAVE_TS = now
+                fire_legacy = (len(recent_ips), window, threshold)
+
+    # 在释放锁后再查 SQLite 并异步推送，避免持锁阻塞封禁主链路
+    for task, count, window, threshold in to_fire_tasks:
+        try:
+            _send_wave_for_pc(count, window, threshold, _task_pc(pc, task))
+        except Exception:
+            pass
+    if fire_legacy is not None:
+        count, window, threshold = fire_legacy
+        try:
+            notify_wave(count, window, cfg=cfg, threshold=threshold)
+        except Exception:
+            pass
 
 
-def notify_wave(count, window_seconds, cfg=None, threshold=None):
+def _build_wave_kwargs(count, window, threshold):
     now = time.strftime("%Y-%m-%d %H:%M:%S")
-    threshold = max(2, int(threshold or get_poster_config(cfg).get("wave_threshold") or 8))
-    window = max(5, int(window_seconds or 60))
     percent = min(100, int(count * 100 / threshold))
     recent = _query_all(
         "SELECT ip, port, level, attack_time, timestamp FROM events "
@@ -921,7 +968,7 @@ def notify_wave(count, window_seconds, cfg=None, threshold=None):
         (int(time.time()) - window,))
     ips = [str(r.get("ip") or "-") for r in recent]
     timeline = [{
-        "time": r.get("timestamp") or now,
+        "time": r.get("attack_time") or now,
         "title": str(r.get("ip") or "未知 IP"),
         "text": "端口 %s · %s" % (r.get("port") or "-", r.get("level") or "未知等级"),
         "tone": "danger",
@@ -935,23 +982,44 @@ def notify_wave(count, window_seconds, cfg=None, threshold=None):
             (r.get("attack_time") or "-", r.get("ip") or "-", r.get("port") or "-", r.get("level") or "-")
             for r in recent]) + "\n\n"
     md += "---\n\n处置建议：\n\n- [ ] 检查云安全组与业务暴露面\n- [ ] 确认是否为正常业务探测\n- [ ] 必要时上调诱捕阈值"
-    return notify(
-        "wave", "🚨 攻击潮聚合告警：%d 个地址在 %d 秒内被阻断" % (count, window),
-        "短时间内出现大量封禁事件：%d 个 IP / %d 秒。建议检查云安全组与业务暴露面。" % (count, window),
-        subtitle="%d 秒窗口 · 阈值 %d · 已触发" % (window, threshold),
-        summary="%d 个 IP 在 %d 秒内被阻断，超过阈值 %d" % (count, window, threshold),
-        level="critical", tone="danger", tags=["攻击潮"], cfg=cfg,
-        metrics={
+    return {
+        "title": "🚨 攻击潮聚合告警：%d 个地址在 %d 秒内被阻断" % (count, window),
+        "body": "短时间内出现大量封禁事件：%d 个 IP / %d 秒。建议检查云安全组与业务暴露面。" % (count, window),
+        "subtitle": "%d 秒窗口 · 阈值 %d · 已触发" % (window, threshold),
+        "summary": "%d 个 IP 在 %d 秒内被阻断，超过阈值 %d" % (count, window, threshold),
+        "level": "critical",
+        "tone": "danger",
+        "tags": ["攻击潮"],
+        "metrics": {
             "ips": {"label": "窗口封禁 IP", "value": str(count), "tone": "danger"},
             "window": {"label": "统计窗口", "value": str(window), "unit": "秒"},
             "threshold": {"label": "告警阈值", "value": str(threshold), "unit": "个 IP"},
         },
-        progress={"label": "攻击潮阈值进度", "status": "%d / %d IP" % (count, threshold),
-                  "percent": percent, "tone": "danger"},
-        timeline=timeline,
-        markdown=md,
-        footer="PortGuard · 攻击潮聚合",
-        actions=_actions(_copy_action("复制攻击 IP", "\n".join(ips)), _copy_action("复制告警详情", md)))
+        "progress": {"label": "攻击潮阈值进度", "status": "%d / %d IP" % (count, threshold),
+                     "percent": percent, "tone": "danger"},
+        "timeline": timeline,
+        "markdown": md,
+        "footer": "PortGuard · 攻击潮聚合",
+        "actions": _actions(_copy_action("复制攻击 IP", "\n".join(ips)), _copy_action("复制告警详情", md)),
+    }
+
+
+def _send_wave_for_pc(count, window_seconds, threshold, pc):
+    threshold = max(2, int(threshold or 8))
+    window = max(5, int(window_seconds or 60))
+    kw = _build_wave_kwargs(count, window, threshold)
+    title = kw.pop("title")
+    body = kw.pop("body")
+    return _send_event("wave", title, body, pc=pc, **kw)
+
+
+def notify_wave(count, window_seconds, cfg=None, threshold=None):
+    threshold = max(2, int(threshold or get_poster_config(cfg).get("wave_threshold") or 8))
+    window = max(5, int(window_seconds or 60))
+    kw = _build_wave_kwargs(count, window, threshold)
+    title = kw.pop("title")
+    body = kw.pop("body")
+    return notify("wave", title, body, cfg=cfg, **kw)
 
 
 def notify_unban(ip, operator="", cfg=None):
@@ -975,11 +1043,11 @@ def notify_unban(ip, operator="", cfg=None):
         actions=_actions(_copy_action("复制 IP", ip)))
 
 
-def notify_new_port(port, name="", process="", pid=0, action="", cfg=None):
+def notify_new_port(port, name="", process="", pid=0, action="", cfg=None, proc_name=""):
     now = time.strftime("%Y-%m-%d %H:%M:%S")
     port = str(port or "-")
     name = str(name or "-")
-    process = str(process or "-")
+    process = str(process or proc_name or "-")
     action = str(action or "已自动纳管")
     md = "### 新增监听端口\n\n" + _md_table(
         ["项目", "内容"],
@@ -999,9 +1067,35 @@ def notify_new_port(port, name="", process="", pid=0, action="", cfg=None):
         actions=_actions(_copy_action("复制端口", port), _copy_action("复制详情", md)))
 
 
-def notify_c2(alerts, cfg=None):
+def _c2_fingerprint(alerts):
+    parts = []
+    for item in alerts[:20]:
+        if not isinstance(item, dict):
+            continue
+        parts.append("%s:%s:%s:%s" % (
+            item.get("remote_ip") or item.get("ip") or "",
+            item.get("local_port") or "",
+            item.get("direction") or "",
+            item.get("pid") or "",
+        ))
+    parts.sort()
+    return "|".join(parts)
+
+
+def notify_c2(alerts, cfg=None, force=False):
     now = time.strftime("%Y-%m-%d %H:%M:%S")
     alerts = alerts if isinstance(alerts, (list, tuple)) else []
+    if not alerts:
+        return False
+    if not force:
+        fp = _c2_fingerprint(alerts)
+        now_mono = time.monotonic()
+        with _C2_LAST_LOCK:
+            global _C2_LAST_FP, _C2_LAST_TS
+            if fp and fp == _C2_LAST_FP and (now_mono - _C2_LAST_TS) < _C2_COOLDOWN_SECONDS:
+                return False
+            _C2_LAST_FP = fp
+            _C2_LAST_TS = now_mono
     count = len(alerts) or 1
     timeline = []
     rows = []
@@ -1143,10 +1237,10 @@ def should_send_daily_report(pc, today=None, sent_date=None, hour=None):
     if sent_date is None:
         sent_date = get_report_sent_date() or _LAST_REPORT_DATE
     if hour is None:
-        try:
-            hour = max(0, min(23, int(pc.get("report_hour") or 9)))
-        except (TypeError, ValueError):
-            hour = 9
+        raw_hour = pc.get("report_hour")
+        hour = _clamp_int(9 if raw_hour is None else raw_hour, 9, 0, 23)
+    else:
+        hour = _clamp_int(hour, 9, 0, 23)
     try:
         current_hour = time.localtime().tm_hour
     except Exception:
@@ -1285,14 +1379,20 @@ def update_live_card(cfg=None, task=None):
     if not ok or not str(pc.get("push_key") or "").strip():
         return False
     payload, card_key = _build_live_card_payload(pc, task)
+    if not _SEMA.acquire(blocking=False):
+        return False
     def _runner():
         try:
             _build_client(pc).upsert_live_card(card_key, payload)
         except Exception:
             pass
-    if not _SEMA.acquire(blocking=False):
+        finally:
+            _SEMA.release()
+    try:
+        threading.Thread(target=_runner, daemon=True, name="PosterCard").start()
+    except Exception:
+        _SEMA.release()
         return False
-    threading.Thread(target=_runner, daemon=True, name="PosterCard").start()
     return True
 
 
@@ -1350,61 +1450,133 @@ def _build_report_payload(pc, task=None):
     )
 
 
-def send_daily_report(cfg=None, task=None):
+def send_daily_report(cfg=None, task=None, sync=False):
     pc = get_poster_config(cfg)
     if task is not None:
         pc = _task_pc(pc, task)
     if not pc.get("enabled"):
         return False
-    return _dispatch_async(_build_report_payload(pc, task), pc)
+    payload = _build_report_payload(pc, task)
+    if sync:
+        ok, _ = _send_sync(payload, pc)
+        return ok
+    return _dispatch_async(payload, pc)
+
+
+def _run_live_card_tick(now_mono=None):
+    """单次实时卡调度步进（按每个任务自身 interval 独立计时，便于测试与热配置生效）。"""
+    now_mono = time.monotonic() if now_mono is None else float(now_mono)
+    pc = get_poster_config()
+    if not pc.get("enabled"):
+        return 15
+    raw_tasks = pc.get("tasks")
+    next_wait = 30.0
+    if isinstance(raw_tasks, list):
+        tasks = [t for t in raw_tasks
+                 if isinstance(t, dict) and t.get("enabled")
+                 and t.get("type") == "scheduled"
+                 and "live_card" in (t.get("events") or [])]
+        active_ids = set()
+        for task in tasks:
+            tid = str(task.get("id") or "default")
+            active_ids.add(tid)
+            interval = max(30, _clamp_int(task.get("interval"), 60, 30, 86400))
+            last_run = _LIVE_CARD_LAST_RUN.get(tid)
+            if last_run is None or (now_mono - last_run) >= interval:
+                if update_live_card({"poster_push": pc}, task):
+                    _LIVE_CARD_LAST_RUN[tid] = now_mono
+                next_wait = min(next_wait, float(interval))
+            else:
+                next_wait = min(next_wait, max(5.0, interval - (now_mono - last_run)))
+        for stale in [k for k in list(_LIVE_CARD_LAST_RUN) if k not in active_ids]:
+            _LIVE_CARD_LAST_RUN.pop(stale, None)
+    elif pc.get("live_card_enabled"):
+        interval = max(30, int(pc.get("live_card_interval_seconds") or 60))
+        last_run = _LIVE_CARD_LAST_RUN.get("__legacy__")
+        if last_run is None or (now_mono - last_run) >= interval:
+            if update_live_card({"poster_push": pc}):
+                _LIVE_CARD_LAST_RUN["__legacy__"] = now_mono
+            next_wait = min(next_wait, float(interval))
+        else:
+            next_wait = min(next_wait, max(5.0, interval - (now_mono - last_run)))
+    return max(5, min(30, int(next_wait)))
 
 
 def _live_card_loop():
-    interval = 60
     while True:
+        sleep_sec = 15
         try:
-            pc = get_poster_config()
-            tasks = [t for t in (pc.get("tasks") or [])
-                     if t.get("enabled") and t.get("type") == "scheduled"
-                     and "live_card" in t.get("events", [])]
-            if tasks:
-                interval = max(30, min(t.get("interval", 60) for t in tasks))
-                if pc.get("enabled"):
-                    for task in tasks:
-                        update_live_card(pc, task)
-            else:
-                interval = max(30, int(pc.get("live_card_interval_seconds") or 60))
-                if pc.get("enabled") and pc.get("live_card_enabled"):
-                    update_live_card(pc)
+            sleep_sec = _run_live_card_tick()
         except Exception:
             pass
-        time.sleep(interval)
+        time.sleep(sleep_sec)
+
+
+def _run_daily_report_tick(today=None):
+    """单次日报调度步进：确认真实送达后才落盘标记今日已发。"""
+    pc = get_poster_config()
+    if not pc.get("enabled"):
+        return 0
+    sent_count = 0
+    today = today or time.strftime("%Y-%m-%d")
+    raw_tasks = pc.get("tasks")
+    if isinstance(raw_tasks, list):
+        tasks = [t for t in raw_tasks
+                 if isinstance(t, dict) and t.get("enabled")
+                 and t.get("type") == "scheduled"
+                 and "report" in (t.get("events") or [])]
+        check_pc = dict(pc)
+        check_pc["notify_report"] = True
+        for task in tasks:
+            state_key = "daily_report_date:" + str(task.get("id") or "task")
+            if should_send_daily_report(check_pc, today=today, hour=task.get("hour", 9),
+                                        sent_date=get_report_sent_date(state_key)):
+                if send_daily_report({"poster_push": pc}, task, sync=True):
+                    mark_report_sent(today, state_key)
+                    sent_count += 1
+    elif should_send_daily_report(pc, today=today):
+        if send_daily_report({"poster_push": pc}, sync=True):
+            mark_report_sent(today)
+            sent_count += 1
+    return sent_count
 
 
 def _daily_report_loop():
     while True:
         try:
-            pc = get_poster_config()
-            tasks = [t for t in (pc.get("tasks") or [])
-                     if t.get("enabled") and t.get("type") == "scheduled"
-                     and "report" in t.get("events", [])]
-            if tasks:
-                today = time.strftime("%Y-%m-%d")
-                check_pc = dict(pc)
-                check_pc["notify_report"] = True
-                for task in tasks:
-                    state_key = "daily_report_date:" + str(task.get("id") or "task")
-                    if should_send_daily_report(check_pc, hour=task.get("hour", 9),
-                                                sent_date=get_report_sent_date(state_key)):
-                        if send_daily_report(pc, task):
-                            mark_report_sent(today, state_key)
-            elif should_send_daily_report(pc):
-                today = time.strftime("%Y-%m-%d")
-                if send_daily_report(pc):
-                    mark_report_sent(today)
+            _run_daily_report_tick()
         except Exception:
             pass
         time.sleep(300)
+
+
+def _has_enabled_event_subscription(pc, event):
+    if not pc.get("enabled"):
+        return False
+    raw_tasks = pc.get("tasks")
+    if isinstance(raw_tasks, list):
+        return any(
+            isinstance(t, dict) and t.get("enabled")
+            and t.get("type") == "realtime" and event in (t.get("events") or [])
+            for t in raw_tasks
+        )
+    switch = _EVENT_SWITCH.get(event)
+    return bool(pc.get(switch)) if switch else False
+
+
+def _c2_watch_loop():
+    """后台定期执行 C2 反向连线巡检，避免仅打开控制台页面时才触发告警。"""
+    while True:
+        try:
+            pc = get_poster_config()
+            if _has_enabled_event_subscription(pc, "c2"):
+                from sentry_daemon import check_c2_compromise_connections
+                alerts = check_c2_compromise_connections(force=True) or []
+                if alerts:
+                    notify_c2(alerts, cfg={"poster_push": pc})
+        except Exception:
+            pass
+        time.sleep(60)
 
 
 def start_workers():
@@ -1416,3 +1588,4 @@ def start_workers():
         _WORKERS_STARTED = True
     threading.Thread(target=_live_card_loop, daemon=True, name="PosterLiveCard").start()
     threading.Thread(target=_daily_report_loop, daemon=True, name="PosterDailyReport").start()
+    threading.Thread(target=_c2_watch_loop, daemon=True, name="PosterC2Watch").start()
