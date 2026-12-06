@@ -18,3 +18,4 @@ snapshots/
 remote_data.db
 *.xlsx
 *.db
+.agents/
