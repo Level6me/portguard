@@ -227,6 +227,11 @@ class PosterClient:
         body.setdefault("source", self.source)
         return self._request("PUT", f"/api/v1/cards/{urllib.parse.quote(card_key, safe='')}", body)
 
+    @staticmethod
+    def _normalize_poster_card_key(card_key: str) -> str:
+        """与 Poster 服务端对齐的 card_key 规范化形式（将冒号等符号规整为连字符）。"""
+        return re.sub(r"[^A-Za-z0-9_.-]+", "-", str(card_key or "").strip()).strip("-")
+
     def patch_live_card(
         self,
         card_key: str,
@@ -277,11 +282,23 @@ class PosterClient:
         if complete_ttl is not None:
             patch["complete_ttl"] = complete_ttl
         patch.update(extra)
-        return self._request("PATCH", f"/api/v1/cards/{urllib.parse.quote(card_key, safe='')}", patch)
+        try:
+            return self._request("PATCH", f"/api/v1/cards/{urllib.parse.quote(card_key, safe='')}", patch)
+        except PosterPushError as exc:
+            norm = self._normalize_poster_card_key(card_key)
+            if exc.status == 404 and norm and norm != card_key:
+                return self._request("PATCH", f"/api/v1/cards/{urllib.parse.quote(norm, safe='')}", patch)
+            raise
 
     def delete_card(self, card_key: str) -> Dict[str, Any]:
-        """撤回并删除指定实时卡片。"""
-        return self._request("DELETE", f"/api/v1/cards/{urllib.parse.quote(card_key, safe='')}")
+        """撤回并删除指定实时卡片（自动兼容 Poster 服务端规范化后的 card_key）。"""
+        try:
+            return self._request("DELETE", f"/api/v1/cards/{urllib.parse.quote(card_key, safe='')}")
+        except PosterPushError as exc:
+            norm = self._normalize_poster_card_key(card_key)
+            if exc.status == 404 and norm and norm != card_key:
+                return self._request("DELETE", f"/api/v1/cards/{urllib.parse.quote(norm, safe='')}")
+            raise
 
     def delete_message(self, message_id_or_card_key: Union[str, int]) -> Dict[str, Any]:
         """按消息 ID 或 card_key 撤回并删除普通消息。"""

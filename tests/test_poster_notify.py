@@ -903,6 +903,30 @@ class PosterTaskTests(unittest.TestCase):
             self.assertEqual(cnt, 1)
             self.assertEqual(deletes, ["portguard-live-wave:lw1"])
 
+    def test_delete_and_patch_fallback_to_normalized_card_key(self):
+        from core.poster_client import PosterClient, PosterPushError
+        client = PosterClient("https://poster.example.com", "pst_key", max_retries=0)
+        calls = []
+
+        def _fake_request(method, path, payload=None):
+            calls.append((method, path))
+            if "%3A" in path:
+                raise PosterPushError("HTTP 404: card not found", status=404, retryable=False)
+            return {"ok": True}
+
+        with patch.object(client, "_request", side_effect=_fake_request):
+            res_p = client.patch_live_card("portguard-live-wave:task_1", card_state="completed")
+            res_d = client.delete_card("portguard-live-traffic:task_1")
+
+        self.assertTrue(res_p["ok"])
+        self.assertTrue(res_d["ok"])
+        self.assertEqual(calls, [
+            ("PATCH", "/api/v1/cards/portguard-live-wave%3Atask_1"),
+            ("PATCH", "/api/v1/cards/portguard-live-wave-task_1"),
+            ("DELETE", "/api/v1/cards/portguard-live-traffic%3Atask_1"),
+            ("DELETE", "/api/v1/cards/portguard-live-traffic-task_1"),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
