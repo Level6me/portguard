@@ -22,9 +22,10 @@ from core.poster_client import PosterClient
 OVERVIEW_CARD_KEY = "portguard-security-overview"
 
 def _safe_slug(value, limit=48, allow_slash=False):
-    """把用户输入规整为 Poster 频道/子频道 slug，避免注入换行或路径片段。"""
-    text = re.sub(r"[\r\n\t]+", " ", str(value or ""))
-    pattern = r"[^A-Za-z0-9_./-]+" if allow_slash else r"[^A-Za-z0-9_.-]+"
+    """把用户输入规整为 Poster 频道/子频道标识，保留中英文与数字，剔除换行、路径穿越及非法符号。"""
+    text = re.sub(r"[\r\n\t]+", " ", str(value or "")).strip()
+    text = text.replace("..", "")
+    pattern = r"[^A-Za-z0-9\u4e00-\u9fff_./-]+" if allow_slash else r"[^A-Za-z0-9\u4e00-\u9fff_.-]+"
     text = re.sub(pattern, "-", text).strip("-").lower()
     return text[:limit].strip("-")
 

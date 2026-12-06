@@ -309,12 +309,23 @@ class PosterTaskTests(unittest.TestCase):
         self.assertEqual(tasks[1]["events"], ["report"])
 
     def test_normalize_tasks_sanitizes_channel_and_subchannel(self):
-        tasks = pn.normalize_tasks([{
-            "id": "c1", "name": "子频道", "type": "realtime", "events": ["ban"],
-            "channel": "Ops Team", "subchannel": "Fatal/Errors",
-        }])
+        tasks = pn.normalize_tasks([
+            {
+                "id": "c1", "name": "子频道", "type": "realtime", "events": ["ban"],
+                "channel": "Ops Team", "subchannel": "Fatal/Errors",
+            },
+            {
+                "id": "c2", "name": "中文子频道", "type": "live_card", "events": ["live_overview"],
+                "channel": "ops", "subchannel": "实时监控",
+            },
+        ])
         self.assertEqual(tasks[0]["channel"], "ops-team")
         self.assertEqual(tasks[0]["subchannel"], "fatal-errors")
+        self.assertEqual(tasks[1]["channel"], "ops")
+        self.assertEqual(tasks[1]["subchannel"], "实时监控")
+        merged = pn._task_pc({"channel": "ops", "subchannel": "portguard"}, tasks[1])
+        self.assertEqual(merged["subchannel"], "实时监控")
+        self.assertEqual(pn._target_channel(merged), "ops.实时监控")
 
     def test_task_pc_overrides_default_subchannel(self):
         pc = {"channel": "portguard", "subchannel": "default"}
