@@ -346,5 +346,9 @@ class WebRoutesTest(unittest.TestCase):
             self.assertFalse(req2.sent_json.get("poster_enabled"))
             self.assertIn("Push Key", req2.sent_json.get("poster_warning", ""))
 
+    def test_poster_delete_card_route_registered(self):
+        from controllers import POST_ROUTES
+        self.assertIn("/api/settings/poster/delete-card", POST_ROUTES)
+
 if __name__ == "__main__":
     unittest.main()

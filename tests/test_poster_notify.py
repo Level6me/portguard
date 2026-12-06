@@ -98,13 +98,18 @@ class PosterPayloadTests(unittest.TestCase):
         def _capture(event, title, body, **kwargs):
             captured.update(kwargs)
             captured["title"] = title
+            captured["body"] = body
             return True
         with patch.object(pn, "notify", side_effect=_capture), \
              patch.object(pn, "_record_ban"):
             pn.notify_ban("203.0.113.7", reason="密码爆破", level="极高危", port=22)
         self.assertIn("203.0.113.7", captured["title"])
-        self.assertIn("| 攻击 IP |", captured["markdown"])
-        self.assertIn("- [x] 内核封禁已下发", captured["markdown"])
+        # 使用富内容块（metrics + inline html）呈现，body 留空且不再拼接重复 Markdown 表格或假时间线
+        self.assertEqual(captured["body"], "")
+        self.assertNotIn("markdown", captured)
+        self.assertNotIn("timeline", captured)
+        self.assertIn("密码爆破", captured["html_blocks"])
+        self.assertIn("极高危", captured["html_blocks"])
         self.assertTrue(captured["subtitle"])
         self.assertTrue(captured["summary"])
         self.assertEqual(captured["actions"][0]["value"], "203.0.113.7")
@@ -254,11 +259,12 @@ class PosterDailyReportTests(_TempDBMixin, unittest.TestCase):
             pn.send_daily_report()
         payload = captured["payload"]
         text = str(payload)
-        self.assertIn("今日拦截明细", text)
+        self.assertEqual(payload["body"], "")
         self.assertIn("203.0.113.7", text)
         self.assertIn("本地自然日", text)
-        self.assertIn("| 指标 | 数值 |", payload["blocks"][-1]["text"])
-        self.assertIn("progress", [b["type"] for b in payload["blocks"]])
+        block_types = [b["type"] for b in payload["blocks"]]
+        self.assertEqual(block_types, ["metrics", "progress", "html", "timeline"])
+        self.assertEqual(payload["blocks"][2]["mode"], "inline")
         self.assertEqual(payload["actions"][0]["type"], "copy")
         self.assertNotIn("pst_secret_xyz", text)
 
@@ -356,7 +362,9 @@ class PosterTaskTests(unittest.TestCase):
         self.assertEqual(payload["channel"], "ops")
         self.assertEqual(payload["subchannel"], "fatal")
         self.assertIn("203.0.113.7", payload["title"])
-        self.assertIn("密码爆破", payload["body"])
+        self.assertEqual(payload["body"], "")
+        self.assertEqual([b["type"] for b in payload["blocks"]], ["metrics", "html"])
+        self.assertIn("密码爆破", payload["blocks"][1]["html"])
         self.assertNotIn("测试", str(payload))
         self.assertIn("ops.fatal", result["msg"])
         self.assertNotIn("pst_key", str(payload))
@@ -561,9 +569,10 @@ class PosterTaskTests(unittest.TestCase):
         captured = []
         with patch.object(pn, "_dispatch_async", side_effect=lambda p, pc: captured.append(p) or True):
             self.assertTrue(pn.notify_new_port(8080, "HTTP", process="nginx", pid=42, cfg=cfg))
-            self.assertIn("nginx", captured[-1]["body"])
+            self.assertEqual(captured[-1]["body"], "")
+            self.assertIn("nginx", captured[-1]["blocks"][1]["html"])
             self.assertTrue(pn.notify_new_port(8081, "API", proc_name="gunicorn", pid=99, cfg=cfg))
-            self.assertIn("gunicorn", captured[-1]["body"])
+            self.assertIn("gunicorn", captured[-1]["blocks"][1]["html"])
 
             pn._C2_LAST_FP = ""
             pn._C2_LAST_TS = 0.0
@@ -611,6 +620,235 @@ class PosterTaskTests(unittest.TestCase):
             self.assertEqual(sent[0]["channel"], "low")
             tl_block = [b for b in sent[0]["blocks"] if b["type"] == "timeline"][0]
             self.assertEqual(tl_block["items"][0]["time"], "2026-12-06 09:00:01")
+
+    def test_inline_html_style_lengths_within_poster_whitelist(self):
+        import re
+        samples = [
+            pn._html_detail_card([("原因", "暴力破解"), ("分类", "SSH")], tone="danger", badge="极高危", note="已阻断"),
+            pn._html_callout_banner("高危警告", "请立即排查异常连接", tone="danger"),
+            pn._html_bar_breakdown("来源分布", [("中国", 12), ("美国", 5)], pills=[("极高危", 10, "danger"), ("高危", 7, "warning")]),
+        ]
+        for fragment in samples:
+            styles = re.findall(r'style="([^"]*)"', fragment)
+            self.assertTrue(styles)
+            for s in styles:
+                self.assertLessEqual(len(s), 190, f"inline style exceeds Poster 200-char cap: {s}")
+
+    def test_poster_client_live_card_uses_unique_idempotency_key_per_refresh(self):
+        from core.poster_client import PosterClient
+        client = PosterClient("https://poster.example.com", "pst_k", source="portguard")
+        seen_idem = []
+
+        def _fake_send(method, path, *, data=None, content_type="", idempotency_key=""):
+            seen_idem.append((method, idempotency_key))
+            return {"ok": True}
+
+        with patch.object(client, "_send_raw", side_effect=_fake_send):
+            client.upsert_live_card("pg:1", {"title": "A"})
+            client.upsert_live_card("pg:1", {"title": "A"})
+            client.patch_live_card("pg:1", title="B")
+            client.push({"title": "M", "card_key": "fixed-msg"})
+            client.push({"title": "M", "card_key": "fixed-msg"})
+
+        self.assertEqual(seen_idem[0][0], "PUT")
+        self.assertNotEqual(seen_idem[0][1], seen_idem[1][1])
+        self.assertNotEqual(seen_idem[1][1], seen_idem[2][1])
+        # 普通 POST 推送仍保留确定性幂等键
+        self.assertEqual(seen_idem[3][1], seen_idem[4][1])
+        self.assertEqual(seen_idem[3][1], "portguard:fixed-msg")
+
+    def test_live_card_four_templates_state_transitions_and_hidden_ips(self):
+        # 1. normalize_tasks 正确支持 live_card 类型、4 类模板与扩展参数
+        tasks = pn.normalize_tasks([
+            {
+                "id": "lc_all",
+                "name": "全套实时卡",
+                "type": "live_card",
+                "events": ["live_overview", "live_wave", "live_traffic", "live_cluster", "ban"],
+                "interval": 120,
+                "stale_after": 360,
+                "auto_unpin_after": 900,
+                "notify_on_alert": True,
+            },
+            {"id": "lc_alias", "type": "live_card", "events": ["live_card"]},
+        ])
+        self.assertEqual(tasks[0]["type"], "live_card")
+        self.assertEqual(tasks[0]["events"], ["live_overview", "live_wave", "live_traffic", "live_cluster"])
+        self.assertEqual(tasks[0]["stale_after"], 360)
+        self.assertEqual(tasks[0]["auto_unpin_after"], 900)
+        self.assertEqual(tasks[1]["events"], ["live_overview"])
+
+        # 2. 临时 SQLite 包含 hidden_ips / access_logs / port_access_logs 验证口径一致与流量卡
+        fd, db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            now_ts = int(time.time())
+            conn = sqlite3.connect(db_path)
+            conn.executescript("""
+            CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT, port INTEGER, port_name TEXT,
+                category TEXT, level TEXT, country TEXT, attack_time TEXT, timestamp INTEGER, status TEXT DEFAULT 'BANNED');
+            CREATE TABLE blacklist (ip TEXT PRIMARY KEY, reason TEXT, timestamp INTEGER, ban_expire INTEGER);
+            CREATE TABLE hidden_ips (ip TEXT PRIMARY KEY);
+            CREATE TABLE access_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT, path TEXT, status_code INTEGER, timestamp INTEGER);
+            CREATE TABLE port_access_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT, port INTEGER, port_name TEXT, action TEXT, timestamp INTEGER);
+            """)
+            conn.execute("INSERT INTO events (ip, port, port_name, category, level, country, attack_time, timestamp) VALUES (?,?,?,?,?,?,?,?)",
+                         ("203.0.113.10", 22, "SSH", "ssh", "极高危", "美国", "10:00:00", now_ts))
+            conn.execute("INSERT INTO events (ip, port, port_name, category, level, country, attack_time, timestamp) VALUES (?,?,?,?,?,?,?,?)",
+                         ("198.51.100.99", 80, "HTTP", "web", "高危", "中国", "10:00:01", now_ts))
+            conn.execute("INSERT INTO hidden_ips (ip) VALUES ('198.51.100.99')")
+            conn.execute("INSERT INTO blacklist (ip, reason) VALUES ('203.0.113.10', 'SSH')")
+            conn.execute("INSERT INTO blacklist (ip, reason) VALUES ('198.51.100.99', 'HIDDEN')")
+            conn.execute("INSERT INTO access_logs (ip, path, status_code, timestamp) VALUES ('203.0.113.10', '/.env', 404, ?)", (now_ts,))
+            conn.execute("INSERT INTO access_logs (ip, path, status_code, timestamp) VALUES ('198.51.100.99', '/.git', 404, ?)", (now_ts,))
+            conn.execute("INSERT INTO port_access_logs (ip, port, port_name, action, timestamp) VALUES ('203.0.113.10', 3389, 'RDP', 'INTERCEPTED', ?)", (now_ts,))
+            conn.commit()
+            conn.close()
+
+            def _get_db():
+                c = sqlite3.connect(db_path)
+                c.row_factory = sqlite3.Row
+                return c
+
+            pc = {"enabled": True, "base_url": "https://poster.example.com", "push_key": "pst_k", "channel": "portguard"}
+            cfg_ok = {
+                "node_name": "韩服节点",
+                "defense_paused": False,
+                "trap_ports": [{"port": 22, "enabled": True}],
+                "cluster_sync": {"enabled": True, "cluster_nodes": [
+                    {"ip": "203.0.113.50", "port": 9098, "remark": "节点A", "status": "在线"},
+                    {"ip": "203.0.113.51", "port": 9098, "remark": "节点B", "status": "离线超时"},
+                ]},
+            }
+            pn._LIVE_CARD_LAST_STATE.clear()
+            with patch.object(pn, "get_db", side_effect=_get_db), \
+                 patch.object(pn, "load_config", return_value=cfg_ok):
+                # Overview 过滤掉 hidden_ips 后仅统计 1 条事件 / 1 条封禁，正常态 notify=False
+                ov1, ov_key = pn._build_live_card_payload(pc, tasks[0], strategy="live_overview")
+                self.assertEqual(ov_key, "portguard-live-overview:lc_all")
+                self.assertEqual(ov1["card_state"], "live")
+                self.assertEqual(ov1["stale_after"], 360)
+                self.assertFalse(ov1["notify"])
+                ov_metrics = {m["key"]: m["value"] for m in ov1["blocks"][0]["items"]}
+                self.assertEqual(ov_metrics["events"], "1")
+                self.assertEqual(ov_metrics["bans"], "1")
+
+                # 切换到暂停态：首次异常跃迁 notify=True，连续第二次保持静默 notify=False
+                cfg_paused = dict(cfg_ok, defense_paused=True)
+                with patch.object(pn, "load_config", return_value=cfg_paused):
+                    ov2, _ = pn._build_live_card_payload(pc, tasks[0], strategy="live_overview")
+                    ov3, _ = pn._build_live_card_payload(pc, tasks[0], strategy="live_overview")
+                self.assertEqual(ov2["card_state"], "warning")
+                self.assertTrue(ov2["notify"])
+                self.assertFalse(ov3["notify"])
+
+                # Traffic 实时卡排除 hidden_ips 后 web_total=1, web_abn=1, port_probes=1
+                tr, tr_key = pn._build_live_card_payload(pc, tasks[0], strategy="live_traffic")
+                self.assertEqual(tr_key, "portguard-live-traffic:lc_all")
+                tr_metrics = {m["key"]: m["value"] for m in tr["blocks"][0]["items"]}
+                self.assertEqual(tr_metrics["web_total"], "1")
+                self.assertEqual(tr_metrics["web_abn"], "1")
+                self.assertEqual(tr_metrics["port_inter"], "1")
+                self.assertIn("/.env", str(tr["blocks"]))
+                self.assertNotIn("/.git", str(tr["blocks"]))
+
+                # Cluster 实时卡检测到 1 个离线节点 -> warning + 首次跃迁 notify=True
+                cl, cl_key = pn._build_live_card_payload(pc, tasks[0], strategy="live_cluster")
+                self.assertEqual(cl_key, "portguard-live-cluster:lc_all")
+                self.assertEqual(cl["card_state"], "warning")
+                self.assertTrue(cl["notify"])
+                cl_metrics = {m["key"]: m["value"] for m in cl["blocks"][0]["items"]}
+                self.assertEqual(cl_metrics["nodes"], "1 / 2")
+        finally:
+            try:
+                os.unlink(db_path)
+            except OSError:
+                pass
+
+    def test_live_wave_lifecycle_and_auto_retract(self):
+        cfg = {
+            "poster_push": {
+                "enabled": True,
+                "base_url": "https://poster.example.com",
+                "push_key": "pst_k",
+                "channel": "portguard",
+                "tasks": [{
+                    "id": "lw1", "name": "攻击潮追踪", "type": "live_card",
+                    "events": ["live_wave"], "enabled": True,
+                    "threshold": 2, "window": 60, "auto_unpin_after": 300, "notify_on_alert": True,
+                }],
+            }
+        }
+        pn._RECENT_BANS.clear()
+        pn._WAVE_CARD_STATE.clear()
+        upserts = []
+        patches = []
+        deletes = []
+
+        class _MockCardClient(object):
+            def upsert_live_card(self, key, payload):
+                upserts.append((key, payload))
+                return {"ok": True}
+            def patch_live_card(self, key, **kwargs):
+                patches.append((key, kwargs))
+                return {"ok": True}
+            def delete_card(self, key):
+                deletes.append(key)
+                return {"ok": True}
+
+        threads = []
+        real_thread = pn.threading.Thread
+
+        def _track(*args, **kwargs):
+            t = real_thread(*args, **kwargs)
+            threads.append(t)
+            return t
+
+        with patch.object(pn, "validate_endpoint", return_value=(True, "")), \
+             patch.object(pn, "_build_client", return_value=_MockCardClient()), \
+             patch.object(pn, "_query_all", return_value=[]), \
+             patch.object(pn.threading, "Thread", side_effect=_track):
+            # 1. 第 1 个 IP 未达阈值
+            pn._record_ban("203.0.113.1", cfg=cfg, port=22, level="高危")
+            self.assertEqual(len(upserts), 0)
+            # 2. 第 2 个 IP 达到阈值 -> 激活攻击潮追踪卡（notify=True）
+            pn._record_ban("203.0.113.2", cfg=cfg, port=22, level="极高危")
+            for t in threads:
+                t.join(timeout=2)
+            threads.clear()
+            self.assertEqual(len(upserts), 1)
+            self.assertEqual(upserts[0][0], "portguard-live-wave:lw1")
+            self.assertTrue(upserts[0][1]["notify"])
+            self.assertEqual(upserts[0][1]["card_state"], "live")
+
+            # 3. 持续期间再来新 IP（模拟超过 3s 节流间隔） -> patch_live_card 增量追加
+            pn._WAVE_CARD_STATE["lw1"]["last_patch_ts"] -= 10.0
+            pn._record_ban("203.0.113.3", cfg=cfg, port=3389, level="高危")
+            for t in threads:
+                t.join(timeout=2)
+            threads.clear()
+            self.assertEqual(len(patches), 1)
+            self.assertEqual(patches[0][1]["timeline_append"]["title"], "203.0.113.3")
+            self.assertFalse(patches[0][1]["notify"])
+
+            # 4. 窗口恢复平静后 -> 自动流转 completed + auto_unpin_after=300
+            pn._settle_wave_card_if_quiet(cfg["poster_push"], cfg["poster_push"]["tasks"][0],
+                                          now_ts=time.time() + 120)
+            for t in threads:
+                t.join(timeout=2)
+            threads.clear()
+            self.assertEqual(len(patches), 2)
+            self.assertEqual(patches[1][1]["card_state"], "completed")
+            self.assertEqual(patches[1][1]["auto_unpin_after"], 300)
+
+            # 5. 停用或删除实时卡任务时 -> 自动调用 delete_card 撤回置顶卡
+            old_pp = cfg["poster_push"]
+            new_pp = dict(old_pp, tasks=[])
+            cnt = pn.retract_removed_live_cards(old_pp, new_pp)
+            for t in threads:
+                t.join(timeout=2)
+            self.assertEqual(cnt, 1)
+            self.assertEqual(deletes, ["portguard-live-wave:lw1"])
 
 
 if __name__ == "__main__":

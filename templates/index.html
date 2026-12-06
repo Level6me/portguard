@@ -2153,11 +2153,12 @@
             <label class="form-label">推送类型</label>
             <select class="form-control" id="poster-task-type-select" onchange="togglePosterTaskStrategyFields()">
                 <option value="realtime">⚡ 实时推送 — 突发事件立即通知</option>
-                <option value="scheduled">🕒 定时推送 — 周期汇总 / 静默看板</option>
+                <option value="scheduled">🕒 定时推送 — 周期安全报表</option>
+                <option value="live_card">📡 实时卡推送 — 原地刷新置顶看板</option>
             </select>
         </div>
         <div class="form-group">
-            <label class="form-label">推送策略（可多选）</label>
+            <label class="form-label">推送策略 / 实时卡模板（可多选）</label>
             <div id="poster-task-strategies-realtime" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
                 <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-ban" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">封禁告警</label>
                 <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-wave" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">攻击潮聚合</label>
@@ -2169,14 +2170,23 @@
             </div>
             <div id="poster-task-strategies-scheduled" style="display: none; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
                 <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-report" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">每日安全日报</label>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_card" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">安全概览实时卡</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_card" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">安全概览实时卡（旧版兼容）</label>
+            </div>
+            <div id="poster-task-strategies-live_card" style="display: none; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_overview" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">🛡️ 安全态势监控卡</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_wave" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">🚨 攻击潮动态追踪卡</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_traffic" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">🌍 流量与访问审计卡</label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-strategy-live_cluster" onchange="togglePosterTaskStrategyFields()" style="accent-color:var(--accent);">🌐 节点与集群健康卡</label>
             </div>
         </div>
         <div id="poster-task-params" style="display: none; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; padding: 10px; background: var(--card-sec); border-radius: 8px;">
             <div id="poster-param-hour"><label class="form-label" style="font-size:11px;">日报发送小时 (0-23)</label><input type="number" class="form-control" id="poster-task-hour-input" min="0" max="23" value="9"></div>
-            <div id="poster-param-interval"><label class="form-label" style="font-size:11px;">实时卡刷新（秒）</label><input type="number" class="form-control" id="poster-task-interval-input" min="30" max="86400" value="60"></div>
+            <div id="poster-param-interval"><label class="form-label" style="font-size:11px;">刷新间隔（秒）</label><input type="number" class="form-control" id="poster-task-interval-input" min="30" max="86400" value="60"></div>
+            <div id="poster-param-stale"><label class="form-label" style="font-size:11px;">失联超时（秒，0=自动）</label><input type="number" class="form-control" id="poster-task-stale-input" min="0" max="604800" value="0"></div>
             <div id="poster-param-threshold"><label class="form-label" style="font-size:11px;">攻击潮阈值（IP数）</label><input type="number" class="form-control" id="poster-task-threshold-input" min="2" max="1000" value="8"></div>
             <div id="poster-param-window"><label class="form-label" style="font-size:11px;">攻击潮窗口（秒）</label><input type="number" class="form-control" id="poster-task-window-input" min="5" max="86400" value="60"></div>
+            <div id="poster-param-unpin"><label class="form-label" style="font-size:11px;">平息后取消置顶（秒）</label><input type="number" class="form-control" id="poster-task-unpin-input" min="60" max="86400" value="600"></div>
+            <div id="poster-param-notify-alert" style="grid-column: 1 / -1;"><label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;margin-top:2px;"><input type="checkbox" id="poster-task-notify-alert-toggle" checked style="accent-color:var(--accent);">状态异常 / 攻击潮爆发时弹窗提醒（日常刷新保持静默）</label></div>
         </div>
         <div class="form-group" style="margin-top: 12px;">
             <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;"><input type="checkbox" id="poster-task-enabled-toggle" checked style="accent-color:var(--accent);">启用此任务</label>
@@ -6850,10 +6860,13 @@
     const POSTER_STRATEGY_LABELS = {
         ban: '封禁告警', wave: '攻击潮聚合', unban: '人工解封',
         new_port: '新增监听端口', c2: 'C2 失陷告警', ops: '运维事件',
-        cluster: '集群与策略变更', report: '每日安全日报', live_card: '安全概览实时卡'
+        cluster: '集群与策略变更', report: '每日安全日报', live_card: '安全概览实时卡',
+        live_overview: '安全态势监控卡', live_wave: '攻击潮动态追踪卡',
+        live_traffic: '流量与访问审计卡', live_cluster: '节点与集群健康卡'
     };
     const POSTER_REALTIME = ['ban', 'wave', 'unban', 'new_port', 'c2', 'ops', 'cluster'];
     const POSTER_SCHEDULED = ['report', 'live_card'];
+    const POSTER_LIVE_CARDS = ['live_overview', 'live_wave', 'live_traffic', 'live_cluster'];
     let posterTasks = [];
     let posterLegacy = { report_hour: 9, live_card_interval_seconds: 60, wave_threshold: 8, wave_window_seconds: 60 };
 
@@ -6927,7 +6940,7 @@
         posterTasks = raw.filter(t => t && typeof t === 'object').map((t, i) => ({
             id: String(t.id || ('task_' + Date.now() + '_' + i)).replace(/[^A-Za-z0-9_-]/g, ''),
             name: String(t.name || '推送任务'),
-            type: t.type === 'scheduled' ? 'scheduled' : 'realtime',
+            type: t.type === 'live_card' ? 'live_card' : (t.type === 'scheduled' ? 'scheduled' : 'realtime'),
             events: (Array.isArray(t.events) ? t.events : []).filter(e => POSTER_STRATEGY_LABELS[e]),
             enabled: t.enabled !== false,
             channel: String(t.channel || ''),
@@ -6935,7 +6948,10 @@
             hour: posterNum(t.hour, posterLegacy.report_hour, 0, 23),
             interval: posterNum(t.interval, posterLegacy.live_card_interval_seconds, 30, 86400),
             threshold: posterNum(t.threshold, posterLegacy.wave_threshold, 2, 1000),
-            window: posterNum(t.window, posterLegacy.wave_window_seconds, 5, 86400)
+            window: posterNum(t.window, posterLegacy.wave_window_seconds, 5, 86400),
+            stale_after: posterNum(t.stale_after, 0, 0, 604800),
+            notify_on_alert: t.notify_on_alert !== false,
+            auto_unpin_after: posterNum(t.auto_unpin_after, 600, 60, 86400)
         }));
         renderPosterTasksTable();
         togglePosterUI();
@@ -7011,16 +7027,22 @@
         const defChannel = (document.getElementById('poster-server-channel-input')?.value.trim() || 'portguard');
         const defSub = (document.getElementById('poster-server-subchannel-input')?.value.trim() || '');
         tbody.innerHTML = posterTasks.map(t => {
-            const typeLabel = t.type === 'scheduled' ? '🕒 定时推送' : '⚡ 实时推送';
-            const typeTag = t.type === 'scheduled'
-                ? '<span class="tag" style="background:rgba(90,200,250,.15);color:var(--accent);">' + typeLabel + '</span>'
-                : '<span class="tag" style="background:rgba(255,69,58,.15);color:#ff453a;">' + typeLabel + '</span>';
+            const isLiveCard = t.type === 'live_card' || (t.type === 'scheduled' && (t.events || []).indexOf('live_card') >= 0);
+            const typeTag = t.type === 'live_card'
+                ? '<span class="tag" style="background:rgba(94,92,230,.18);color:#5e5ce6;">📡 实时卡</span>'
+                : (t.type === 'scheduled'
+                    ? '<span class="tag" style="background:rgba(90,200,250,.15);color:var(--accent);">🕒 定时推送</span>'
+                    : '<span class="tag" style="background:rgba(255,69,58,.15);color:#ff453a;">⚡ 实时推送</span>');
             const strategies = (t.events || []).map(e => escHtml(POSTER_STRATEGY_LABELS[e] || e)).join('、') || '-';
             const channel = t.channel || defChannel;
             const subchannel = t.subchannel || defSub;
             const target = channel + (subchannel ? '.' + subchannel : '');
             const status = t.enabled ? '<span class="tag success">启用</span>' : '<span class="tag">停用</span>';
             const id = String(t.id || '').replace(/[^A-Za-z0-9_-]/g, '');
+            const pushBtnLabel = isLiveCard ? '🔄 立即刷新' : '🚀 立即推送';
+            const retractBtn = isLiveCard
+                ? '<button class="pill-btn" style="padding:3px 8px;font-size:11px;" title="从 Poster 撤回此置顶实时卡" onclick="deletePosterLiveCard(\'' + id + '\', this)">🧹 撤回</button> '
+                : '';
             return '<tr>' +
                 '<td style="font-weight:600;">' + escHtml(t.name) + '</td>' +
                 '<td>' + typeTag + '</td>' +
@@ -7028,7 +7050,8 @@
                 '<td style="font-size:11px;color:var(--accent);">📁 ' + escHtml(target) + '</td>' +
                 '<td>' + status + '</td>' +
                 '<td style="white-space:nowrap;">' +
-                    '<button class="pill-btn accent" style="padding:3px 8px;font-size:11px;" title="按当前真实数据生成并推送该任务内容" onclick="pushPosterTaskNow(\'' + id + '\', this)">🚀 立即推送</button> ' +
+                    '<button class="pill-btn accent" style="padding:3px 8px;font-size:11px;" title="按当前真实数据生成并推送该任务内容" onclick="pushPosterTaskNow(\'' + id + '\', this)">' + pushBtnLabel + '</button> ' +
+                    retractBtn +
                     '<button class="pill-btn" style="padding:3px 8px;font-size:11px;" onclick="openPosterTaskModal(\'' + id + '\')">✏️ 编辑</button> ' +
                     '<button class="pill-btn" style="padding:3px 8px;font-size:11px;" onclick="togglePosterTask(\'' + id + '\')">' + (t.enabled ? '⏸️ 停用' : '▶️ 启用') + '</button> ' +
                     '<button class="pill-btn danger" style="padding:3px 8px;font-size:11px;" onclick="deletePosterTask(\'' + id + '\')">🗑️</button>' +
@@ -7039,24 +7062,33 @@
     function togglePosterTaskStrategyFields() {
         const type = document.getElementById('poster-task-type-select')?.value || 'realtime';
         const isScheduled = type === 'scheduled';
+        const isLiveCard = type === 'live_card';
         const rt = document.getElementById('poster-task-strategies-realtime');
         const sc = document.getElementById('poster-task-strategies-scheduled');
-        if (rt) rt.style.display = isScheduled ? 'none' : 'grid';
+        const lc = document.getElementById('poster-task-strategies-live_card');
+        if (rt) rt.style.display = (!isScheduled && !isLiveCard) ? 'grid' : 'none';
         if (sc) sc.style.display = isScheduled ? 'grid' : 'none';
+        if (lc) lc.style.display = isLiveCard ? 'grid' : 'none';
 
         const chk = (id) => !!document.getElementById(id)?.checked;
         const showHour = isScheduled && chk('poster-task-strategy-report');
-        const showInterval = isScheduled && chk('poster-task-strategy-live_card');
-        const showWave = !isScheduled && chk('poster-task-strategy-wave');
+        const hasMonitorCard = (isScheduled && chk('poster-task-strategy-live_card'))
+            || (isLiveCard && (chk('poster-task-strategy-live_overview') || chk('poster-task-strategy-live_traffic') || chk('poster-task-strategy-live_cluster')));
+        const hasLiveWave = isLiveCard && chk('poster-task-strategy-live_wave');
+        const hasAnyLiveCard = hasMonitorCard || hasLiveWave;
+        const showWaveParams = (!isScheduled && !isLiveCard && chk('poster-task-strategy-wave')) || hasLiveWave;
 
         const setDisp = (id, show) => { const el = document.getElementById(id); if (el) el.style.display = show ? 'block' : 'none'; };
         setDisp('poster-param-hour', showHour);
-        setDisp('poster-param-interval', showInterval);
-        setDisp('poster-param-threshold', showWave);
-        setDisp('poster-param-window', showWave);
+        setDisp('poster-param-interval', hasMonitorCard);
+        setDisp('poster-param-stale', hasAnyLiveCard);
+        setDisp('poster-param-threshold', showWaveParams);
+        setDisp('poster-param-window', showWaveParams);
+        setDisp('poster-param-unpin', hasLiveWave);
+        setDisp('poster-param-notify-alert', hasAnyLiveCard);
 
         const paramsBox = document.getElementById('poster-task-params');
-        if (paramsBox) paramsBox.style.display = (showHour || showInterval || showWave) ? 'grid' : 'none';
+        if (paramsBox) paramsBox.style.display = (showHour || hasAnyLiveCard || showWaveParams) ? 'grid' : 'none';
     }
 
     function openPosterTaskModal(id) {
@@ -7070,10 +7102,13 @@
         setVal('poster-task-type-select', task ? task.type : 'realtime');
         setVal('poster-task-hour-input', task ? task.hour : posterLegacy.report_hour);
         setVal('poster-task-interval-input', task ? task.interval : posterLegacy.live_card_interval_seconds);
+        setVal('poster-task-stale-input', task ? (task.stale_after ?? 0) : 0);
         setVal('poster-task-threshold-input', task ? task.threshold : posterLegacy.wave_threshold);
         setVal('poster-task-window-input', task ? task.window : posterLegacy.wave_window_seconds);
+        setVal('poster-task-unpin-input', task ? (task.auto_unpin_after ?? 600) : 600);
+        setChk('poster-task-notify-alert-toggle', task ? (task.notify_on_alert !== false) : true);
         setChk('poster-task-enabled-toggle', task ? task.enabled : true);
-        for (const key of POSTER_REALTIME.concat(POSTER_SCHEDULED)) {
+        for (const key of POSTER_REALTIME.concat(POSTER_SCHEDULED, POSTER_LIVE_CARDS)) {
             setChk('poster-task-strategy-' + key, !!(task && (task.events || []).indexOf(key) >= 0));
         }
         togglePosterTaskStrategyFields();
@@ -7083,10 +7118,11 @@
     function savePosterTask() {
         const val = (id) => document.getElementById(id)?.value.trim() || '';
         const chk = (id) => !!document.getElementById(id)?.checked;
-        const type = val('poster-task-type-select') === 'scheduled' ? 'scheduled' : 'realtime';
-        const pool = type === 'scheduled' ? POSTER_SCHEDULED : POSTER_REALTIME;
+        const rawType = val('poster-task-type-select');
+        const type = rawType === 'live_card' ? 'live_card' : (rawType === 'scheduled' ? 'scheduled' : 'realtime');
+        const pool = type === 'live_card' ? POSTER_LIVE_CARDS : (type === 'scheduled' ? POSTER_SCHEDULED : POSTER_REALTIME);
         const events = pool.filter(k => chk('poster-task-strategy-' + k));
-        if (!events.length) { showToast('请至少选择一项推送策略', '⚠️'); return; }
+        if (!events.length) { showToast('请至少选择一项推送策略或实时卡模板', '⚠️'); return; }
         const id = val('poster-task-id-input') || ('task_' + Date.now());
         const task = {
             id: id,
@@ -7099,13 +7135,36 @@
             hour: posterNum(val('poster-task-hour-input'), 9, 0, 23),
             interval: posterNum(val('poster-task-interval-input'), 60, 30, 86400),
             threshold: posterNum(val('poster-task-threshold-input'), 8, 2, 1000),
-            window: posterNum(val('poster-task-window-input'), 60, 5, 86400)
+            window: posterNum(val('poster-task-window-input'), 60, 5, 86400),
+            stale_after: posterNum(val('poster-task-stale-input'), 0, 0, 604800),
+            notify_on_alert: chk('poster-task-notify-alert-toggle'),
+            auto_unpin_after: posterNum(val('poster-task-unpin-input'), 600, 60, 86400)
         };
         const idx = posterTasks.findIndex(t => t.id === id);
         if (idx >= 0) posterTasks[idx] = task; else posterTasks.push(task);
         renderPosterTasksTable();
         closePosterModal('modal-poster-task');
         persistPosterTasks();
+    }
+
+    async function deletePosterLiveCard(id, btn) {
+        const task = posterTasks.find(t => t.id === id);
+        if (!task) { showToast('推送任务不存在', '⚠️'); return; }
+        const oldText = btn ? btn.innerHTML : '';
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ 撤回中'; }
+        try {
+            const res = await fetch('/api/settings/poster/delete-card', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ poster_push: readPosterForm(), task: task })
+            });
+            const data = await res.json();
+            showToast(data.success ? (data.msg || '实时卡已从 Poster 撤回') : ('撤回失败: ' + (data.msg || '未知错误')), data.success ? '🧹' : '⚠️');
+        } catch (e) {
+            showToast('撤回异常: ' + e, '⚠️');
+        } finally {
+            if (btn) { btn.disabled = false; btn.innerHTML = oldText; }
+        }
     }
 
     function togglePosterTask(id) {

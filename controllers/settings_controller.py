@@ -274,11 +274,14 @@ def handle_settings_post(req, parsed, req_data):
         cfg["feishu_bot"] = fb_dict
         reload_feishu_ws(cfg)
 
+    old_pp_before_save = None
+    new_pp_after_save = None
     if "poster_push" in req_data and isinstance(req_data["poster_push"], dict):
         incoming_pp = req_data["poster_push"]
         old_pp = cfg.get("poster_push", {})
         if not isinstance(old_pp, dict):
             old_pp = {}
+        old_pp_before_save = json.loads(json.dumps(old_pp))
         pp_dict = dict(old_pp)
         for key in ("base_url", "push_key", "channel", "subchannel", "source", "allow_private_endpoint",
                     "live_card_enabled", "live_card_interval_seconds", "report_hour",
@@ -314,8 +317,15 @@ def handle_settings_post(req, parsed, req_data):
             pp_dict[key] = _safe_int(pp_dict.get(key), 60 if key == "live_card_interval_seconds" else 9,
                                      1 if key != "report_hour" else 0, 86400)
         cfg["poster_push"] = pp_dict
+        new_pp_after_save = pp_dict
 
     save_config(cfg)
+    if old_pp_before_save is not None and new_pp_after_save is not None:
+        try:
+            from core.poster_notify import retract_removed_live_cards
+            retract_removed_live_cards(old_pp_before_save, new_pp_after_save)
+        except Exception:
+            pass
     try:
         from core.poster_notify import notify_ops as poster_notify_ops
         poster_notify_ops("防御策略变更", "全局设置已通过控制台保存并即时生效")
@@ -519,6 +529,22 @@ def handle_poster_task_test(req, parsed, req_data):
         req._send_json(push_now_task(cfg, normalized[0]))
     except Exception as exc:
         req._send_json({"success": False, "msg": "立即推送异常: %s" % str(exc)[:200]})
+    return
+
+
+def handle_poster_card_delete(req, parsed, req_data):
+    """手动撤回 Poster 上对应的实时数据卡片。"""
+    try:
+        from core.poster_notify import normalize_tasks, delete_live_card_task
+        cfg = _poster_cfg_from_form(req_data)
+        task = req_data.get("task") if isinstance(req_data.get("task"), dict) else {}
+        normalized = normalize_tasks([task])
+        if not normalized:
+            req._send_json({"success": False, "msg": "无效的实时卡任务"})
+            return
+        req._send_json(delete_live_card_task(cfg, normalized[0]))
+    except Exception as exc:
+        req._send_json({"success": False, "msg": "撤回实时卡异常: %s" % str(exc)[:200]})
     return
 
 

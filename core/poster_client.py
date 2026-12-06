@@ -168,7 +168,15 @@ class PosterClient:
     def _request(self, method: str, path: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
         card_key = self._card_key_for(path, payload)
-        idem = f"{self.source}:{card_key}" if card_key else ""
+        if method.upper() == "POST":
+            # POST /api/v1/push 按确定性 card_key 去重，避免重复写入历史消息
+            idem = f"{self.source}:{card_key}" if card_key else ""
+        elif method.upper() in ("PUT", "PATCH") and card_key:
+            # 实时卡每次刷新生成独立单次幂等键：同一次请求重试可去重，后续周期刷新不会被误拦截
+            nonce = f"{int(time.time() * 1000):x}-{random.randint(0, 0xFFFF):04x}"
+            idem = f"{self.source}:{card_key}:{nonce}"
+        else:
+            idem = ""
         return self._send_raw(method, path, data=data, idempotency_key=idem)
 
     def push(self, payload: Dict[str, Any]) -> Dict[str, Any]:
