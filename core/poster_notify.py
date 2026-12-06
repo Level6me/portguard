@@ -1687,13 +1687,23 @@ def collect_stats(include_details=False):
     return result
 
 
-def collect_traffic_stats():
-    """从 SQLite 汇总今日 Web 访问与端口探测数据，供流量与访问审计实时卡使用。"""
+def collect_analytics_24h():
+    """按「多维分析 24H」完全一致的口径汇总最近 24 小时安全与流量数据（自动过滤 hidden_ips）。"""
     result = {
-        "web_total": 0,
-        "web_abnormal": 0,
-        "port_probes": 0,
-        "port_intercepted": 0,
+        "total_probes": 0,
+        "raw_port_probes": 0,
+        "total_intercepted": 0,
+        "prev_24h_intercepted": 0,
+        "unique_attackers": 0,
+        "unique_countries": 0,
+        "total_web_requests": 0,
+        "abnormal_web_requests": 0,
+        "ban_rate": 0.0,
+        "active_bans": 0,
+        "high_risk_events": 0,
+        "top_countries": [],
+        "top_ports": [],
+        "level_counts": [],
         "top_paths": [],
         "top_probe_ports": [],
     }
@@ -1701,42 +1711,162 @@ def collect_traffic_stats():
     try:
         conn = get_db()
         cur = conn.cursor()
-        day_start = _natural_day_start()
+        now_ts = int(time.time())
+        end_ts = now_ts + 1
+        cutoff_ts = now_ts - 86400
+        prev_cutoff_ts = cutoff_ts - 86400
         h_and = _hidden_ips_filter_sql(conn)
+
+        # 1. 事件表核心指标（与 handle_analytics range=24h 完全一致）
+        cur.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT ip) FROM events WHERE timestamp >= ? AND timestamp < ?" + h_and,
+            (cutoff_ts, end_ts),
+        )
+        row = cur.fetchone()
+        if row:
+            result["total_intercepted"] = int(row[0] or 0)
+            result["unique_attackers"] = int(row[1] or 0)
+
+        cur.execute(
+            "SELECT COUNT(*) FROM events WHERE timestamp >= ? AND timestamp < ?" + h_and,
+            (prev_cutoff_ts, cutoff_ts),
+        )
+        row = cur.fetchone()
+        if row:
+            result["prev_24h_intercepted"] = int(row[0] or 0)
+
+        cur.execute(
+            "SELECT COUNT(DISTINCT country) FROM events "
+            "WHERE timestamp >= ? AND timestamp < ? "
+            "AND country NOT IN ('分析中...', '分析中', '', '未知地域', 'Localhost', '本地回环')" + h_and,
+            (cutoff_ts, end_ts),
+        )
+        row = cur.fetchone()
+        if row:
+            result["unique_countries"] = int(row[0] or 0)
+
+        cur.execute(
+            "SELECT country, COUNT(*) AS c FROM events "
+            "WHERE timestamp >= ? AND timestamp < ? "
+            "AND country NOT IN ('分析中...', '分析中', '', '未知地域', 'Localhost', '本地回环')" + h_and +
+            " GROUP BY country ORDER BY c DESC LIMIT 4",
+            (cutoff_ts, end_ts),
+        )
+        result["top_countries"] = [(str(r[0]), int(r[1] or 0)) for r in cur.fetchall() if r[0]]
+
+        cur.execute(
+            "SELECT port, MAX(port_name), COUNT(*) AS c FROM events "
+            "WHERE timestamp >= ? AND timestamp < ?" + h_and +
+            " GROUP BY port ORDER BY c DESC LIMIT 4",
+            (cutoff_ts, end_ts),
+        )
+        result["top_ports"] = [
+            ("%s %s" % (r[0], r[1]) if r[1] else ("端口 %s" % r[0]), int(r[2] or 0))
+            for r in cur.fetchall()
+        ]
+
+        cur.execute(
+            "SELECT COALESCE(level, '高危'), COUNT(*) AS c FROM events "
+            "WHERE timestamp >= ? AND timestamp < ?" + h_and +
+            " GROUP BY COALESCE(level, '高危') ORDER BY c DESC LIMIT 4",
+            (cutoff_ts, end_ts),
+        )
+        levels = [(str(r[0] or "高危"), int(r[1] or 0)) for r in cur.fetchall()]
+        result["level_counts"] = levels
+        result["high_risk_events"] = sum(
+            cnt for lv, cnt in levels if ("极高危" in lv or "高危" in lv or "严重" in lv)
+        )
+
+        # 2. 黑名单生效封禁数
         try:
-            cur.execute("SELECT COUNT(*), SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) FROM access_logs WHERE timestamp >= ?" + h_and, (day_start,))
+            cur.execute("SELECT COUNT(*) FROM blacklist WHERE (ban_expire IS NULL OR ban_expire > ?)" + h_and, (end_ts,))
             row = cur.fetchone()
             if row:
-                result["web_total"] = int(row[0] or 0)
-                result["web_abnormal"] = int(row[1] or 0)
-            cur.execute(
-                "SELECT path, COUNT(*) AS c FROM access_logs WHERE timestamp >= ? AND status_code >= 400" + h_and +
-                " GROUP BY path ORDER BY c DESC LIMIT 4",
-                (day_start,),
-            )
-            result["top_paths"] = [(str(r[0] or "/")[:48], int(r[1] or 0)) for r in cur.fetchall() if r[0]]
+                result["active_bans"] = int(row[0] or 0)
         except Exception:
             pass
+
+        # 3. 端口探测明细（与 handle_analytics 一致：action != 'WHITELIST'）
+        non_intercepted_probes = 0
         try:
             cur.execute(
-                "SELECT COUNT(*), SUM(CASE WHEN action = 'INTERCEPTED' THEN 1 ELSE 0 END) "
-                "FROM port_access_logs WHERE timestamp >= ? AND action IN ('INTERCEPTED', 'PROBE')" + h_and,
-                (day_start,),
+                "SELECT COUNT(*) FROM port_access_logs "
+                "WHERE timestamp >= ? AND timestamp < ? AND action != 'WHITELIST'" + h_and,
+                (cutoff_ts, end_ts),
             )
             row = cur.fetchone()
             if row:
-                result["port_probes"] = int(row[0] or 0)
-                result["port_intercepted"] = int(row[1] or 0)
+                result["raw_port_probes"] = int(row[0] or 0)
+
+            cur.execute(
+                "SELECT COUNT(*) FROM port_access_logs "
+                "WHERE timestamp >= ? AND timestamp < ? AND action NOT IN ('INTERCEPTED', 'WHITELIST')" + h_and,
+                (cutoff_ts, end_ts),
+            )
+            row = cur.fetchone()
+            if row:
+                non_intercepted_probes = int(row[0] or 0)
+
             cur.execute(
                 "SELECT port, MAX(port_name), COUNT(*) AS c FROM port_access_logs "
-                "WHERE timestamp >= ? AND action IN ('INTERCEPTED', 'PROBE')" + h_and +
+                "WHERE timestamp >= ? AND timestamp < ? AND action != 'WHITELIST'" + h_and +
                 " GROUP BY port ORDER BY c DESC LIMIT 4",
-                (day_start,),
+                (cutoff_ts, end_ts),
             )
             result["top_probe_ports"] = [
                 ("%s %s" % (r[0], r[1]) if r[1] else ("端口 %s" % r[0]), int(r[2] or 0))
                 for r in cur.fetchall()
             ]
+        except Exception:
+            pass
+
+        total_probes = max(
+            result["raw_port_probes"],
+            result["total_intercepted"] + non_intercepted_probes,
+            result["unique_attackers"],
+        )
+        result["total_probes"] = total_probes
+        if total_probes > 0:
+            result["ban_rate"] = round(min(100.0, max(0.0, (result["total_intercepted"] / total_probes) * 100.0)), 1)
+        else:
+            result["ban_rate"] = 100.0 if result["total_intercepted"] > 0 else 0.0
+
+        # 4. Web 访问日志（与 handle_analytics 异常判定完全一致）
+        try:
+            cur.execute(
+                "SELECT COUNT(*) FROM access_logs WHERE timestamp >= ? AND timestamp < ?" + h_and,
+                (cutoff_ts, end_ts),
+            )
+            row = cur.fetchone()
+            if row:
+                result["total_web_requests"] = int(row[0] or 0)
+
+            cur.execute(
+                "SELECT COUNT(*) FROM access_logs WHERE timestamp >= ? AND timestamp < ? "
+                "AND (status_code >= 400 OR path LIKE '%.env%' OR path LIKE '%.git%' "
+                "OR path LIKE '%php%' OR path LIKE '%admin%' OR path LIKE '%actuator%')" + h_and,
+                (cutoff_ts, end_ts),
+            )
+            row = cur.fetchone()
+            if row:
+                result["abnormal_web_requests"] = int(row[0] or 0)
+
+            cur.execute(
+                "SELECT path, COUNT(*) AS c FROM access_logs WHERE timestamp >= ? AND timestamp < ? "
+                "AND (status_code >= 400 OR path LIKE '%.env%' OR path LIKE '%.git%' "
+                "OR path LIKE '%php%' OR path LIKE '%admin%' OR path LIKE '%actuator%')" + h_and +
+                " GROUP BY path ORDER BY c DESC LIMIT 4",
+                (cutoff_ts, end_ts),
+            )
+            top_abn = [(str(r[0] or "/")[:48], int(r[1] or 0)) for r in cur.fetchall() if r[0]]
+            if not top_abn:
+                cur.execute(
+                    "SELECT path, COUNT(*) AS c FROM access_logs WHERE timestamp >= ? AND timestamp < ?" + h_and +
+                    " GROUP BY path ORDER BY c DESC LIMIT 4",
+                    (cutoff_ts, end_ts),
+                )
+                top_abn = [(str(r[0] or "/")[:48], int(r[1] or 0)) for r in cur.fetchall() if r[0]]
+            result["top_paths"] = top_abn
         except Exception:
             pass
     except Exception:
@@ -1748,6 +1878,20 @@ def collect_traffic_stats():
         except Exception:
             pass
     return result
+
+
+def collect_traffic_stats():
+    """兼容封装：返回与多维分析 24H 完全一致的 Web 与端口探测统计。"""
+    a24 = collect_analytics_24h()
+    return {
+        "web_total": a24["total_web_requests"],
+        "web_abnormal": a24["abnormal_web_requests"],
+        "port_probes": a24["total_probes"],
+        "port_intercepted": a24["total_intercepted"],
+        "ban_rate": a24["ban_rate"],
+        "top_paths": a24["top_paths"],
+        "top_probe_ports": a24["top_probe_ports"] or a24["top_ports"],
+    }
 
 
 def _resolve_stale_after(task, pc):
@@ -1795,8 +1939,8 @@ def _stats_progress_and_html(stats, *, max_countries=4, title="今日威胁来�
 
 
 def _build_live_overview_payload(pc, task=None, *, strategy="live_card", manual=False):
-    """模板 1：🛡️ 安全态势监控卡（常驻心跳 + 24 点趋势 + 状态跃迁提醒）。"""
-    stats = collect_stats()
+    """模板 1：🛡️ 安全态势监控卡（与多维分析 24H 口径 100% 一致 + 状态跃迁提醒）。"""
+    a24 = collect_analytics_24h()
     cfg = load_config()
     now = time.strftime("%H:%M:%S")
     node_name = str(cfg.get("node_name") or "本机节点")
@@ -1813,24 +1957,43 @@ def _build_live_overview_payload(pc, task=None, *, strategy="live_card", manual=
         c_state, c_label, c_tone, level = "live", "防护运行中", "success", "active"
 
     card_key = _task_card_key(task, strategy) if task is not None else OVERVIEW_CARD_KEY
-    delta_ev = _format_delta(stats["today_events"], stats["yesterday_events"])
-    progress, dist_html = _stats_progress_and_html(stats, max_countries=3, title="今日 Top 攻击来源")
+    delta_ev = _format_delta(a24["total_intercepted"], a24["prev_24h_intercepted"])
+
+    progress = None
+    if a24["total_probes"] > 0 or a24["total_intercepted"] > 0:
+        ban_pct = int(round(a24["ban_rate"]))
+        progress = {
+            "label": "24H 拦截封禁率",
+            "status": "%d / %d (%.1f%%)" % (a24["total_intercepted"], a24["total_probes"], a24["ban_rate"]),
+            "percent": min(100, max(0, ban_pct)),
+            "tone": "success" if ban_pct >= 80 else ("warning" if ban_pct >= 40 else "accent"),
+        }
+
+    html_blocks = []
+    pills = [(lv, cnt, _level_tone(lv)) for lv, cnt in (a24["level_counts"] or []) if cnt > 0]
+    if a24["top_countries"] or pills:
+        html_blocks.append(_html_bar_breakdown("近 24H Top 攻击来源", a24["top_countries"][:3], pills=pills, tone="accent"))
+    if a24["top_ports"]:
+        html_blocks.append(_html_bar_breakdown("近 24H Top 受攻击端口", a24["top_ports"][:3], tone="warning"))
+    if not html_blocks:
+        html_blocks.append(_html_callout_banner("近 24H 暂无拦截记录", "当前防护运行正常，近 24 小时未触发恶意封禁。", tone="success"))
+
     payload = build_payload(
-        "ops", "🛡️ PortGuard 安全态势监控", "",
-        subtitle="%s · %s · 刷新于 %s" % (node_name, c_label, now),
-        summary="今日 %d 条拦截 / 近 1h %d 次 / 生效封禁 %d" % (
-            stats["today_events"], stats["last_hour_events"], stats["active_bans"]),
+        "ops", "🛡️ PortGuard 安全态势（24H）", "",
+        subtitle="%s · %s · 多维分析 24H · %s" % (node_name, c_label, now),
+        summary="近 24H 探测 %d / 拦截 %d（%.1f%%）/ 攻击源 %d 个（%d 国家）" % (
+            a24["total_probes"], a24["total_intercepted"], a24["ban_rate"],
+            a24["unique_attackers"], a24["unique_countries"]),
         level=level, tone=c_tone, pc=pc,
         metrics={
-            "events": {"label": "今日拦截", "value": str(stats["today_events"]), "delta": delta_ev, "tone": "accent"},
-            "rate_1h": {"label": "近 1h 速率", "value": str(stats["last_hour_events"]), "unit": "次/h",
-                        "tone": "danger" if stats["last_hour_events"] >= wave_th else "warning"},
-            "ips": {"label": "攻击 IP", "value": str(stats["today_ips"]), "tone": "warning"},
-            "bans": {"label": "生效封禁", "value": str(stats["active_bans"]), "tone": "danger"},
+            "probes": {"label": "24H 总探测", "value": str(a24["total_probes"]), "tone": "accent"},
+            "events": {"label": "24H 拦截", "value": str(a24["total_intercepted"]), "delta": delta_ev, "tone": "danger"},
+            "ips": {"label": "独立攻击源", "value": str(a24["unique_attackers"]), "tone": "warning"},
+            "bans": {"label": "生效封禁", "value": str(a24["active_bans"]), "tone": "danger"},
         },
         progress=progress,
-        html_blocks=dist_html,
-        footer="PortGuard · 安全态势实时卡",
+        html_blocks=html_blocks,
+        footer="PortGuard · 多维分析 24H 实时卡",
         card_key=card_key,
     )
     payload["notify"] = _should_notify_state_transition(card_key, c_state, task, manual=manual)
@@ -2034,30 +2197,30 @@ def _settle_wave_card_if_quiet(pc, task, now_ts=None):
 
 
 def _build_live_traffic_payload(pc, task, *, manual=False):
-    """模板 3：🌍 流量与访问审计卡（Web 请求 / 异常拦截 / 端口探测 / Top 路径与端口）。"""
+    """模板 3：🌍 流量与访问审计卡（与多维分析 24H Web/端口探测口径 100% 一致）。"""
     tstats = collect_traffic_stats()
     now = time.strftime("%H:%M:%S")
     web_total = tstats["web_total"]
     web_abn = tstats["web_abnormal"]
     port_probes = tstats["port_probes"]
     port_inter = tstats["port_intercepted"]
+    ban_rate = float(tstats.get("ban_rate") or 0.0)
 
     abn_pct = int(round(web_abn * 100.0 / web_total)) if web_total > 0 else 0
-    inter_pct = int(round(port_inter * 100.0 / port_probes)) if port_probes > 0 else 0
 
     if web_total > 0:
         progress = {
-            "label": "Web 异常请求占比 (4xx/5xx)",
+            "label": "24H Web 异常探测占比",
             "status": "%d / %d (%d%%)" % (web_abn, web_total, abn_pct),
             "percent": min(100, abn_pct),
             "tone": "danger" if abn_pct >= 50 else ("warning" if abn_pct >= 20 else "success"),
         }
     elif port_probes > 0:
         progress = {
-            "label": "端口探测阻断率",
-            "status": "%d / %d (%d%%)" % (port_inter, port_probes, inter_pct),
-            "percent": min(100, inter_pct),
-            "tone": "warning" if inter_pct >= 50 else "accent",
+            "label": "24H 端口探测封禁率",
+            "status": "%d / %d (%.1f%%)" % (port_inter, port_probes, ban_rate),
+            "percent": min(100, int(round(ban_rate))),
+            "tone": "warning" if ban_rate >= 50 else "accent",
         }
     else:
         progress = None
@@ -2069,28 +2232,28 @@ def _build_live_traffic_payload(pc, task, *, manual=False):
 
     html_blocks = []
     if tstats["top_paths"]:
-        html_blocks.append(_html_bar_breakdown("今日 Top 异常扫描路径", tstats["top_paths"], tone="warning"))
+        html_blocks.append(_html_bar_breakdown("近 24H Top 敏感/异常路径", tstats["top_paths"], tone="warning"))
     if tstats["top_probe_ports"]:
-        html_blocks.append(_html_bar_breakdown("今日 Top 被探测端口", tstats["top_probe_ports"], tone="accent"))
+        html_blocks.append(_html_bar_breakdown("近 24H Top 被探测端口", tstats["top_probe_ports"], tone="accent"))
     if not html_blocks:
-        html_blocks.append(_html_callout_banner("今日流量平稳", "本地自然日 00:00 至今暂无异常 Web 扫描或端口探测记录。", tone="success"))
+        html_blocks.append(_html_callout_banner("近 24H 流量平稳", "近 24 小时暂无异常 Web 扫描或端口探测记录。", tone="success"))
 
     card_key = _task_card_key(task, "live_traffic")
     payload = build_payload(
-        "ops", "🌍 流量与访问审计看板", "",
-        subtitle="%s · 本地自然日 00:00 至今 · %s" % (c_label, now),
-        summary="Web %d 次（异常 %d）· 端口探测 %d（拦截 %d）" % (web_total, web_abn, port_probes, port_inter),
+        "ops", "🌍 流量与访问审计（24H）", "",
+        subtitle="%s · 多维分析 24H · %s" % (c_label, now),
+        summary="24H Web %d 次（异常 %d）· 端口探测 %d（拦截 %d）" % (web_total, web_abn, port_probes, port_inter),
         level="timeSensitive" if high_anomaly else "active",
         tone=c_tone, pc=pc,
         metrics={
-            "web_total": {"label": "Web 请求", "value": str(web_total), "tone": "accent"},
-            "web_abn": {"label": "异常请求", "value": str(web_abn), "tone": "warning" if web_abn else "neutral"},
-            "port_probes": {"label": "端口探测", "value": str(port_probes), "tone": "accent"},
-            "port_inter": {"label": "内核拦截", "value": str(port_inter), "tone": "danger" if port_inter else "success"},
+            "web_total": {"label": "24H Web请求", "value": str(web_total), "tone": "accent"},
+            "web_abn": {"label": "24H 异常请求", "value": str(web_abn), "tone": "warning" if web_abn else "neutral"},
+            "port_probes": {"label": "24H 端口探测", "value": str(port_probes), "tone": "accent"},
+            "port_inter": {"label": "24H 拦截封禁", "value": str(port_inter), "tone": "danger" if port_inter else "success"},
         },
         progress=progress,
         html_blocks=html_blocks,
-        footer="PortGuard · 流量与访问实时卡",
+        footer="PortGuard · 多维分析 24H 流量卡",
         card_key=card_key,
     )
     payload["notify"] = _should_notify_state_transition(card_key, c_state, task, manual=manual)
@@ -2110,9 +2273,9 @@ def _is_cluster_node_offline(node):
 
 
 def _build_live_cluster_payload(pc, task, *, manual=False):
-    """模板 4：🌐 节点与集群健康卡（本机防御状态 + 协同节点在线健康 + 诱捕/监听/黑名单概览）。"""
+    """模板 4：🌐 节点与集群健康卡（本机防御 + 协同节点健康 + 近 24H 拦截与生效封禁）。"""
     cfg = load_config()
-    stats = collect_stats()
+    a24 = collect_analytics_24h()
     now = time.strftime("%H:%M:%S")
     node_name = str(cfg.get("node_name") or "本机节点")
     paused = bool(cfg.get("defense_paused"))
@@ -2142,8 +2305,8 @@ def _build_live_cluster_payload(pc, task, *, manual=False):
 
     rows = [
         ("本机节点", "%s (%s)" % (node_name, "防御已暂停" if paused else "防护运行中")),
+        ("启用诱捕 / 监听", "%d / %s" % (active_traps, ("%d" % listen_cnt) if listen_cnt else "-")),
         ("集群同步", "已启用" if sync_on else "未启用"),
-        ("内核监听端口", ("%d 个" % listen_cnt) if listen_cnt else "-"),
     ]
     for n in nodes[:6]:
         ep = "%s:%s" % (n.get("ip") or "-", n.get("port") or "-")
@@ -2157,18 +2320,18 @@ def _build_live_cluster_payload(pc, task, *, manual=False):
     card_key = _task_card_key(task, "live_cluster")
     node_metric_val = ("%d / %d" % (online_cnt, len(nodes))) if nodes else "单机"
     payload = build_payload(
-        "cluster", "🌐 节点与集群健康监控", "",
+        "cluster", "🌐 节点与集群健康（24H）", "",
         subtitle="%s · %s · %s" % (node_name, c_label, now),
-        summary="防御%s · 协同节点 %s · 生效封禁 %d" % (
-            "已暂停" if paused else "运行中", node_metric_val, stats["active_bans"]),
+        summary="防御%s · 协同 %s · 24H 拦截 %d · 生效封禁 %d" % (
+            "已暂停" if paused else "运行中", node_metric_val, a24["total_intercepted"], a24["active_bans"]),
         level=level, tone=c_tone, pc=pc,
         metrics={
             "defense": {"label": "防御状态", "value": "已暂停" if paused else "运行中",
                         "tone": "warning" if paused else "success"},
             "nodes": {"label": "协同在线", "value": node_metric_val,
                       "tone": "danger" if offline_nodes else ("success" if nodes else "neutral")},
-            "traps": {"label": "诱捕端口", "value": str(active_traps), "tone": "accent"},
-            "bans": {"label": "生效封禁", "value": str(stats["active_bans"]), "tone": "danger"},
+            "events_24h": {"label": "24H 拦截", "value": str(a24["total_intercepted"]), "tone": "accent"},
+            "bans": {"label": "生效封禁", "value": str(a24["active_bans"]), "tone": "danger"},
         },
         html_blocks=detail_html,
         footer="PortGuard · 节点健康实时卡",

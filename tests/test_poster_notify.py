@@ -735,15 +735,22 @@ class PosterTaskTests(unittest.TestCase):
             CREATE TABLE port_access_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT, port INTEGER, port_name TEXT, action TEXT, timestamp INTEGER);
             """)
             conn.execute("INSERT INTO events (ip, port, port_name, category, level, country, attack_time, timestamp) VALUES (?,?,?,?,?,?,?,?)",
-                         ("203.0.113.10", 22, "SSH", "ssh", "极高危", "美国", "10:00:00", now_ts))
+                         ("203.0.113.10", 22, "SSH", "ssh", "极高危", "美国", "10:00:00", now_ts - 60))
+            # 18 小时前（跨自然日但在近 24H 内，应计入多维分析 24H）
             conn.execute("INSERT INTO events (ip, port, port_name, category, level, country, attack_time, timestamp) VALUES (?,?,?,?,?,?,?,?)",
-                         ("198.51.100.99", 80, "HTTP", "web", "高危", "中国", "10:00:01", now_ts))
+                         ("203.0.113.11", 3389, "RDP", "rdp", "高危", "日本", "16:00:00", now_ts - 18 * 3600))
+            # 30 小时前（超出 24H，不应计入）
+            conn.execute("INSERT INTO events (ip, port, port_name, category, level, country, attack_time, timestamp) VALUES (?,?,?,?,?,?,?,?)",
+                         ("203.0.113.12", 445, "SMB", "smb", "极高危", "德国", "04:00:00", now_ts - 30 * 3600))
+            conn.execute("INSERT INTO events (ip, port, port_name, category, level, country, attack_time, timestamp) VALUES (?,?,?,?,?,?,?,?)",
+                         ("198.51.100.99", 80, "HTTP", "web", "高危", "中国", "10:00:01", now_ts - 30))
             conn.execute("INSERT INTO hidden_ips (ip) VALUES ('198.51.100.99')")
             conn.execute("INSERT INTO blacklist (ip, reason) VALUES ('203.0.113.10', 'SSH')")
             conn.execute("INSERT INTO blacklist (ip, reason) VALUES ('198.51.100.99', 'HIDDEN')")
-            conn.execute("INSERT INTO access_logs (ip, path, status_code, timestamp) VALUES ('203.0.113.10', '/.env', 404, ?)", (now_ts,))
-            conn.execute("INSERT INTO access_logs (ip, path, status_code, timestamp) VALUES ('198.51.100.99', '/.git', 404, ?)", (now_ts,))
-            conn.execute("INSERT INTO port_access_logs (ip, port, port_name, action, timestamp) VALUES ('203.0.113.10', 3389, 'RDP', 'INTERCEPTED', ?)", (now_ts,))
+            conn.execute("INSERT INTO access_logs (ip, path, status_code, timestamp) VALUES ('203.0.113.10', '/.env', 200, ?)", (now_ts - 60,))
+            conn.execute("INSERT INTO access_logs (ip, path, status_code, timestamp) VALUES ('198.51.100.99', '/.git', 404, ?)", (now_ts - 30,))
+            conn.execute("INSERT INTO port_access_logs (ip, port, port_name, action, timestamp) VALUES ('203.0.113.10', 3389, 'RDP', 'INTERCEPTED', ?)", (now_ts - 60,))
+            conn.execute("INSERT INTO port_access_logs (ip, port, port_name, action, timestamp) VALUES ('203.0.113.11', 22, 'SSH', 'PROBE', ?)", (now_ts - 18 * 3600,))
             conn.commit()
             conn.close()
 
@@ -765,15 +772,18 @@ class PosterTaskTests(unittest.TestCase):
             pn._LIVE_CARD_LAST_STATE.clear()
             with patch.object(pn, "get_db", side_effect=_get_db), \
                  patch.object(pn, "load_config", return_value=cfg_ok):
-                # Overview 过滤掉 hidden_ips 后仅统计 1 条事件 / 1 条封禁，正常态 notify=False
+                # Overview 按多维分析 24H 口径：计入 2 条近 24H 拦截（排除 30h 前与 hidden_ips），总探测=max(2, 2+1, 2)=3
                 ov1, ov_key = pn._build_live_card_payload(pc, tasks[0], strategy="live_overview")
                 self.assertEqual(ov_key, "portguard-live-overview:lc_all")
                 self.assertEqual(ov1["card_state"], "live")
                 self.assertEqual(ov1["stale_after"], 360)
                 self.assertFalse(ov1["notify"])
                 ov_metrics = {m["key"]: m["value"] for m in ov1["blocks"][0]["items"]}
-                self.assertEqual(ov_metrics["events"], "1")
+                self.assertEqual(ov_metrics["probes"], "3")
+                self.assertEqual(ov_metrics["events"], "2")
+                self.assertEqual(ov_metrics["ips"], "2")
                 self.assertEqual(ov_metrics["bans"], "1")
+                self.assertIn("24H", ov1["subtitle"])
 
                 # 切换到暂停态：首次异常跃迁 notify=True，连续第二次保持静默 notify=False
                 cfg_paused = dict(cfg_ok, defense_paused=True)
@@ -784,13 +794,14 @@ class PosterTaskTests(unittest.TestCase):
                 self.assertTrue(ov2["notify"])
                 self.assertFalse(ov3["notify"])
 
-                # Traffic 实时卡排除 hidden_ips 后 web_total=1, web_abn=1, port_probes=1
+                # Traffic 实时卡按多维分析 24H 口径：/.env 即便 200 也算异常请求，排除 hidden_ips 后 web_total=1, web_abn=1, port_probes=3, port_inter=2
                 tr, tr_key = pn._build_live_card_payload(pc, tasks[0], strategy="live_traffic")
                 self.assertEqual(tr_key, "portguard-live-traffic:lc_all")
                 tr_metrics = {m["key"]: m["value"] for m in tr["blocks"][0]["items"]}
                 self.assertEqual(tr_metrics["web_total"], "1")
                 self.assertEqual(tr_metrics["web_abn"], "1")
-                self.assertEqual(tr_metrics["port_inter"], "1")
+                self.assertEqual(tr_metrics["port_probes"], "3")
+                self.assertEqual(tr_metrics["port_inter"], "2")
                 self.assertIn("/.env", str(tr["blocks"]))
                 self.assertNotIn("/.git", str(tr["blocks"]))
 
