@@ -7,6 +7,7 @@
 3. Push Key 只从 config.json 读取，不写日志、不随响应返回；
 4. Base URL 做 SSRF 校验，默认拒绝私网/环回地址（可显式开启）。
 """
+import hashlib
 import html as _html
 import ipaddress
 import re
@@ -28,6 +29,46 @@ def _safe_slug(value, limit=48, allow_slash=False):
     pattern = r"[^A-Za-z0-9\u4e00-\u9fff_./-]+" if allow_slash else r"[^A-Za-z0-9\u4e00-\u9fff_.-]+"
     text = re.sub(pattern, "-", text).strip("-").lower()
     return text[:limit].strip("-")
+
+
+def _poster_slug_and_name(value, *, limit=32, prefix="sub"):
+    """将频道/子频道文本转为 Poster 服务端兼容的 (ASCII slug, 可选中文显示名)。
+
+    Poster 服务端 normalize_slug 仅接受 ASCII 字符，纯中文会被清空导致子频道丢失；
+    这里为含中文/非 ASCII 的名称生成确定性短 ASCII slug，并保留原名称供 channel_name 展示。
+    """
+    cleaned = _safe_slug(value, limit=limit, allow_slash=False)
+    if not cleaned:
+        return "", ""
+    ascii_only = re.sub(r"[^A-Za-z0-9_.-]+", "-", cleaned).strip("-").lower()[:limit].strip("-")
+    if ascii_only == cleaned:
+        return ascii_only, ""
+    digest = hashlib.sha1(cleaned.encode("utf-8")).hexdigest()[:8]
+    if ascii_only:
+        slug = ("%s-%s" % (ascii_only[: max(1, limit - 9)].strip("-"), digest))[:limit].strip("-")
+    else:
+        slug = ("%s-%s" % (prefix, digest))[:limit].strip("-")
+    return slug, cleaned[:limit]
+
+
+def _resolve_poster_channel_fields(pc):
+    """解析推送到 Poster 的 (channel_slug, subchannel_slug, channel_name)。"""
+    raw_ch = _safe_slug((pc or {}).get("channel"), 48, allow_slash=True) or "portguard"
+    raw_sub = _safe_slug((pc or {}).get("subchannel"), 32, allow_slash=False)
+    if not raw_sub and "/" in raw_ch:
+        parts = [seg.strip() for seg in raw_ch.split("/") if seg.strip()]
+        if len(parts) >= 2:
+            raw_ch, raw_sub = parts[0], parts[1]
+        elif len(parts) == 1:
+            raw_ch = parts[0]
+
+    ch_slug, ch_name = _poster_slug_and_name(raw_ch, limit=32, prefix="ch")
+    ch_slug = ch_slug or "portguard"
+    sub_slug, sub_name = _poster_slug_and_name(raw_sub, limit=32, prefix="sub") if raw_sub else ("", "")
+    if sub_slug and sub_slug == ch_slug:
+        sub_slug, sub_name = "", ""
+    display_name = sub_name if sub_slug else ch_name
+    return ch_slug, sub_slug, display_name
 
 
 # 后台并发上限，防止推送风暴拖垮防御进程
@@ -399,8 +440,9 @@ def build_payload(event, title, body="", *, level=None, tone=None, metrics=None,
     for t in raw_tags:
         if t and t not in ("-", "分析中", "分析中...", "未知地域") and t not in clean_tags:
             clean_tags.append(t)
+    ch_slug, sub_slug, ch_display = _resolve_poster_channel_fields(pc)
     payload = {
-        "channel": _safe_slug(pc.get("channel"), 48, allow_slash=True) or "portguard",
+        "channel": ch_slug,
         "thread": _event_thread(event),
         "title": str(title)[:300],
         "subtitle": str(subtitle or "")[:300],
@@ -412,9 +454,10 @@ def build_payload(event, title, body="", *, level=None, tone=None, metrics=None,
         "body": str(body or "")[:200000],
         "meta": {"schema_version": 1, "source": "portguard", "event": event},
     }
-    subchannel = _safe_slug(pc.get("subchannel"), 32)
-    if subchannel:
-        payload["subchannel"] = subchannel
+    if sub_slug:
+        payload["subchannel"] = sub_slug
+    if ch_display:
+        payload["channel_name"] = ch_display
     if summary:
         payload["summary"] = str(summary)[:280]
     if card_key:

@@ -75,6 +75,37 @@ class PosterPayloadTests(unittest.TestCase):
         )
         self.assertEqual(payload["channel"], "portguard")
         self.assertEqual(payload["subchannel"], "alerts")
+        self.assertNotIn("channel_name", payload)
+
+        # 中文子频道自动映射为稳定的 ASCII slug，并携带 channel_name 供 Poster 显示中文名
+        zh_payload = pn.build_payload(
+            "ops", "中文子频道测试", pc={"channel": "ops", "subchannel": "阿里云"}
+        )
+        self.assertEqual(zh_payload["channel"], "ops")
+        self.assertRegex(zh_payload["subchannel"], r"^sub-[0-9a-f]{8}$")
+        self.assertEqual(zh_payload["channel_name"], "阿里云")
+        # 相同中文名称生成确定性一致的 slug，不同中文名称互不冲突
+        zh_payload_2 = pn.build_payload(
+            "ops", "中文子频道测试2", pc={"channel": "ops", "subchannel": "阿里云"}
+        )
+        zh_payload_3 = pn.build_payload(
+            "ops", "中文子频道测试3", pc={"channel": "ops", "subchannel": "腾讯云"}
+        )
+        self.assertEqual(zh_payload["subchannel"], zh_payload_2["subchannel"])
+        self.assertNotEqual(zh_payload["subchannel"], zh_payload_3["subchannel"])
+
+        # 中英混排子频道（如 阿里云-ops vs 腾讯云-ops）亦互不冲突
+        mix_a = pn.build_payload("ops", "混排A", pc={"channel": "ops", "subchannel": "阿里云-ops"})
+        mix_b = pn.build_payload("ops", "混排B", pc={"channel": "ops", "subchannel": "腾讯云-ops"})
+        self.assertTrue(mix_a["subchannel"].startswith("ops-"))
+        self.assertNotEqual(mix_a["subchannel"], mix_b["subchannel"])
+        self.assertEqual(mix_a["channel_name"], "阿里云-ops")
+
+        # 斜杠写法 ops/阿里云 同样自动拆分并映射
+        slash_p = pn.build_payload("ops", "斜杠写法", pc={"channel": "ops/阿里云"})
+        self.assertEqual(slash_p["channel"], "ops")
+        self.assertEqual(slash_p["subchannel"], zh_payload["subchannel"])
+        self.assertEqual(slash_p["channel_name"], "阿里云")
 
     def test_build_payload_rich_blocks(self):
         payload = pn.build_payload(
